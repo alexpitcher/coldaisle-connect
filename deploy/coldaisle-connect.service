@@ -1,0 +1,29 @@
+[Unit]
+Description=ColdAisle Connect MCP gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=connect
+Group=connect
+WorkingDirectory=/var/lib/coldaisle-connect
+StateDirectory=coldaisle-connect
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/coldaisle-connect/runtime.env
+ExecStart=/opt/coldaisle-connect/.venv/bin/coldaisle-connect --config /etc/coldaisle-connect/config.json
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/coldaisle-connect
+
+[Install]
+WantedBy=multi-user.target

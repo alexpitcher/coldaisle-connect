@@ -34,3 +34,63 @@ OpenAI tunnel requests have a finite deadline (documented 120 seconds); the gate
 - Negative: forbidden target, unlisted tool, missing write scope, disabled global write switch.
 - Hosted cloud and mobile: verify tool calls from each; do not infer availability from installation alone.
 - Restart and tunnel outage: independent local management remains usable.
+
+## Pinned provider recipes
+
+Candidate versions reviewed against public upstream source/docs: Mist community `juniper-mist-mcp==0.1.0` and UniFi `unifi-network-mcp==0.62.0`. Versions are not automatically downloaded or executed by Connect. Check upstream release notes, security advisories, dependencies and capabilities before installing. Real controllers and the released wheels have not yet been validated by this project.
+
+Install into **separate** isolated virtual environments. For Mist, its documented CLI is:
+
+```sh
+# In dedicated Mist venv:
+pip install 'juniper-mist-mcp==0.1.0'
+juniper-mist-mcp --transport http --host 127.0.0.1 --port 8000 --env-file /private/mist.env
+# Add --enable-write-tools only for an independently scoped test organization.
+```
+
+The pinned Mist source uses `org`, `wlan_id` and `body` for WLAN updates. The generated profile limits the body to SSID name/enabled fields only, rejecting unrelated nested fields. Its API response uses an `error` boolean, which the profile checks. The upstream logs WLAN bodies, so never submit credentials in those fields or expose unrestricted body arguments. The profile does not expose NAC/WXLAN/security mutation tools.
+
+For UniFi, install `unifi-network-mcp==0.62.0` into its own venv. Start the upstream using its documented credential configuration and the variables in [providers.env.example](../deploy/providers.env.example). Enable eager discovery, force standalone loopback HTTP, set a dedicated HTTP bearer token and reference that token by environment variable in the gateway config. Leave upstream redaction and confirmation on. Start with `UNIFI_NETWORK_READ_ONLY=true`; grant only the necessary device update policy after approval. The reboot recipe pins a single MAC and explicitly sends a preview (confirm=false) and verifies the returned preview flags before committing. If a version requires an additional preview token, inspect its schema and configure token binding or leave the write disabled. A successful reboot request means initiated, not proof that the AP recovered.
+
+```sh
+coldaisle-operator inspect --config config.json --backend mist
+coldaisle-operator inspect --config config.json --backend unifi
+# Generate candidate policies locally, with identifiers supplied by the operator.
+# Review output and manually merge only selected tools into the private config.
+coldaisle-operator profile --config config.json --backend mist --provider mist --org "$MIST_ORG_ALIAS"
+coldaisle-operator profile --config config.json --backend unifi --provider unifi
+# Include --target for one explicitly approved test WLAN UUID / device MAC.
+coldaisle-operator doctor --config config.json
+```
+
+The profile generator uses live tools/list to fingerprint actual contracts and skips absent/mismatched tools. It does not modify local config or activate write access; it is not proof the provider implementation is safe. Confirm package version out-of-band. Generic dispatchers remain excluded.
+
+## Operating writes
+
+Default writes require an actor-bound plan followed by apply with the same operation ID, tool and arguments. The gateway also supports explicitly configured direct writes for routine, individually approved operations. Plan/apply is a replay/change-binding mechanism, **not proof of separate human approval**: an authorized model can call both unless the host/client or external policy requires approval. Destructive tools cannot use direct mode.
+
+The ledger stores operation state and keyed digests, not arguments or vendor responses. Only the originating subject can query or consume an operation. Background requests return a job ID; the initiating request's authorization permits the immediate dispatch. They are not indefinitely scheduled or durable execution queues. On restart, interrupted operations are marked unknown rather than replayed.
+
+Example using a privately acquired OAuth access token via environment (never paste into chat or pass as an argument):
+
+```sh
+coldaisle-operator list
+coldaisle-operator plan mist__mist_update_wlan --arguments private-args.local.json
+coldaisle-operator apply mist__mist_update_wlan OPERATION_ID --arguments private-args.local.json --yes
+coldaisle-operator status OPERATION_ID
+coldaisle-operator operations
+```
+
+Use `--background` on apply for longer in-flight work. An operation timeout still applies. Use a separately authorized read to confirm current state after an ambiguous timeout. For structured readbacks, configure `readback_tool`, `readback_arguments`, `readback_arguments_from` and optional `readback_expect` mappings of JSON pointers in actual response to expected input. A readback without expectations is an observation, not proof of convergence.
+
+## Private service installation
+
+The Linux systemd example in [deploy/coldaisle-connect.service](../deploy/coldaisle-connect.service) assumes a dedicated unprivileged user, a virtualenv under `/opt`, private configuration under `/etc` and owner-only state under `/var/lib`. Review paths, ownership and service policy before enabling. The service and tunnel are independently manageable. Run only one gateway process per ledger. Stop the service or revoke access for emergency containment; the feature flags apply on process reload/restart and do not undo changes already dispatched.
+
+## OAuth and tunnel verification checklist
+
+- Configure the authorization server to issue RS256 access tokens limited to the exact audience and dedicated scopes; confirm the configured issuer, resource, client, callback and PKCE behavior.
+- Validate the resource metadata endpoint from the actual client-visible origin. The server exposes SDK-provided protected resource metadata; IdP authorization and discovery must be provided by the operator.
+- Use a dedicated OAuth test identity and test a read, a permitted write to an isolated test resource, a denied write, expired-token denial, refresh and revocation behavior.
+- Install the private connector in ChatGPT and verify actual tool invocations in new web/mobile and Codex Cloud chats. Do not include real callback URLs, token material or environment identifiers in the public repo.
+- Capture only a sanitized pass/fail matrix. Any live deployment still requires private host access, IdP setup and vendor credentials.

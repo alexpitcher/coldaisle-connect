@@ -9,6 +9,7 @@ from mcp.server.auth.provider import AccessToken
 
 from coldaisle_connect.config import Config, Rule
 from coldaisle_connect.gateway import Gateway, sanitize
+from coldaisle_connect.policy import fingerprint
 from coldaisle_connect.__main__ import make_app
 
 
@@ -17,12 +18,12 @@ def configuration():
         "auth": {"issuer": "https://identity.example.invalid", "jwks_url": "https://identity.example.invalid/keys",
                  "audience": "https://mcp.example.invalid/mcp", "resource_url": "https://mcp.example.invalid/mcp",
                  "subjects": ["operator"]},
-        "writes_enabled": True,
+        "writes_enabled": True, "ledger_path": ":memory:",
         "backends": [{"namespace": "network", "url": "http://127.0.0.1:9000/mcp", "tools": {
             "status": {"risk": "read", "description": "Read a device"},
-            "restart": {"risk": "write", "description": "Restart designated device",
+            "restart": {"risk": "write", "description": "Restart designated device", "confirmation": "direct", "schema_sha256": fingerprint(tool("restart")),
                         "fixed_arguments": {"site": "lab"}, "allowed_arguments": {"device": ["test-ap"]}},
-            "erase": {"risk": "destructive", "description": "Erase device"}
+            "erase": {"risk": "destructive", "description": "Erase device", "schema_sha256": fingerprint(tool("erase"))}
         }}]
     })
 
@@ -64,15 +65,18 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         self.read = ["connect.read"]
         self.write = self.read + ["connect.write"]
 
+    async def asyncTearDown(self):
+        await self.gateway.shutdown()
+
     async def test_discovery(self):
-        self.assertEqual([t.name for t in await self.gateway.list_tools(self.read)], ["network__status"])
-        self.assertEqual([t.name for t in await self.gateway.list_tools(self.write)], ["network__status","network__restart"])
+        self.assertEqual([t.name for t in await self.gateway.list_tools(self.read) if not t.name.startswith("connect__")], ["network__status"])
+        self.assertEqual([t.name for t in await self.gateway.list_tools(self.write) if not t.name.startswith("connect__")], ["network__status","network__restart"])
 
     async def test_write_and_redaction(self):
         result = await self.gateway.call("network__restart", {"device": "test-ap"}, self.write, "operator")
         self.assertFalse(result.isError)
         self.assertEqual(self.session.calls, [("restart", {"device":"test-ap","site":"lab"})])
-        self.assertEqual(result.structuredContent["wifi_psk"], "[REDACTED]")
+        self.assertEqual(result.structuredContent["result"]["wifi_psk"], "[REDACTED]")
 
     async def test_denied_calls_never_forward(self):
         for name, args, scopes in [
@@ -102,7 +106,7 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
                 async with streamable_http_client("https://mcp.example.invalid/mcp",http_client=http) as (read,write,_):
                     async with ClientSession(read,write) as session:
                         await session.initialize()
-                        self.assertEqual({t.name for t in (await session.list_tools()).tools},{"network__status","network__restart"})
+                        self.assertEqual({t.name for t in (await session.list_tools()).tools if not t.name.startswith("connect__")},{"network__status","network__restart"})
                         self.assertFalse((await session.call_tool("network__restart",{"device":"test-ap"})).isError)
                 self.assertEqual(len(self.session.calls),1)
 

@@ -19,10 +19,48 @@ class Rule(Strict):
     fixed_arguments: dict[str, object] = Field(default_factory=dict)
     allowed_arguments: dict[str, list[object]] = Field(default_factory=dict)
     allow_plain_text: bool = False
+    schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    confirmation: Literal["plan", "direct"] = "plan"
+    nested_allowlist: dict[str, list[object]] = Field(default_factory=dict)
+    argument_schema: dict[str, object] | None = None
+    success_expect: dict[str, object] = Field(default_factory=dict)
+    preview_arguments: dict[str, object] = Field(default_factory=dict)
+    preview_expect: dict[str, object] = Field(default_factory=dict)
+    preview_token_path: str | None = None
+    preview_token_argument: str | None = None
+    output_paths: list[str] = Field(default_factory=list)
+    output_max_bytes: int = Field(default=128_000, ge=128, le=1_000_000)
+    readback_tool: str | None = None
+    readback_arguments: dict[str, object] = Field(default_factory=dict)
+    readback_arguments_from: dict[str, str] = Field(default_factory=dict)
+    readback_expect: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_constraints(self):
-        if any(not values for values in self.allowed_arguments.values()):
+        if self.risk != "read" and not self.schema_sha256:
+            raise ValueError("mutating tools require a reviewed schema fingerprint")
+        if self.risk == "destructive" and self.confirmation != "plan":
+            raise ValueError("destructive operations require a plan")
+        from .policy import pointer_parts, local_schema
+        if self.argument_schema is not None:
+            local_schema(self.argument_schema)
+        if bool(self.preview_token_path) != bool(self.preview_token_argument):
+            raise ValueError("preview token requires both pointer and argument name")
+        if self.preview_token_path:
+            pointer_parts(self.preview_token_path)
+        if (self.preview_expect or self.preview_token_path) and not self.preview_arguments:
+            raise ValueError("preview checks require explicit preview overrides")
+        if self.preview_arguments and (self.risk == "read" or not self.preview_arguments.keys() <= self.fixed_arguments.keys()):
+            raise ValueError("preview overrides must be operator-fixed mutation arguments")
+        if self.preview_token_argument and self.preview_token_argument not in self.fixed_arguments:
+            raise ValueError("preview token argument must be operator controlled")
+        for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.success_expect, *self.preview_expect]:
+            pointer_parts(path)
+        if self.readback_arguments.keys() & self.readback_arguments_from.keys():
+            raise ValueError("readback argument sources overlap")
+        if not self.readback_tool and (self.readback_arguments or self.readback_arguments_from or self.readback_expect):
+            raise ValueError("readback mappings require a readback tool")
+        if any(not values for values in [*self.allowed_arguments.values(), *self.nested_allowlist.values()]):
             raise ValueError("argument allowlists may not be empty")
         if self.fixed_arguments.keys() & self.allowed_arguments.keys():
             raise ValueError("fixed and allowed arguments must be disjoint")
@@ -94,6 +132,9 @@ class Config(Strict):
     writes_enabled: bool = False
     destructive_enabled: bool = False
     timeout_seconds: int = Field(default=30, ge=1, le=90)
+    ledger_path: str = "operations.local.db"
+    plan_ttl_seconds: int = Field(default=300, ge=10, le=3600)
+    max_background_operations: int = Field(default=4, ge=1, le=20)
 
     @model_validator(mode="after")
     def check_names(self):
@@ -104,6 +145,14 @@ class Config(Strict):
         names = [f"{b.namespace}__{n}" for b in self.backends for n in b.tools]
         if len(set(names)) != len(names) or any(len(n) > 128 for n in names):
             raise ValueError("ambiguous or overlong public tool name")
+        if "connect" in {b.namespace for b in self.backends}:
+            raise ValueError("connect is a reserved namespace")
+        for b in self.backends:
+            for rule in b.tools.values():
+                if rule.readback_tool is not None:
+                    target = b.tools.get(rule.readback_tool)
+                    if not target or target.risk != "read":
+                        raise ValueError("readback_tool must reference a configured read tool on the same backend")
         return self
 
 

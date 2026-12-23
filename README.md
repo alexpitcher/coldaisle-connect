@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible MCP policy gateway for existing infrastructure MCP servers. Connect an authenticated cloud agent to your network tools without reproducing vendor APIs or publishing management interfaces.
 
-**Status: initial development.** The gateway has synthetic end-to-end MCP tests, including an authorized write and denied attempts. No live vendor controller or hosted OAuth flow has been validated yet. Do not deploy against production without reviewing upstream tool schemas, scopes and outputs.
+**Status: integration-ready development.** Synthetic end-to-end MCP tests exercise authenticated writes, actual loopback upstream transport, signed JWTs and policy denial. The operator CLI, provider profile generation, operation ledger and deployment recipes are implemented. No live vendor controller or hosted OAuth flow has been validated yet. Verify the pinned upstream versions and policies on isolated targets first.
 
 ## Architecture
 
@@ -22,7 +22,9 @@ ChatGPT / Codex / other MCP clients
 - Standard streamable HTTP MCP using the official Python MCP SDK.
 - Routes explicitly selected upstream tools under namespaced names.
 - Separate read, write and destructive permissions. Writes are supported but require both a server feature switch and a user scope.
-- Per-tool pinned arguments and enumerated argument values constrain targets.
+- Reviewed schema fingerprints, fixed arguments, enumerated values, JSON Pointer constraints and full operator-owned argument schemas constrain targets.
+- One-shot actor-bound write plans, optional direct writes, upstream previews, explicit success checks, readback and background operation status.
+- Durable, single-instance SQLite operation ledger with no raw arguments or vendor payloads. Interrupted writes become unknown, never retried.
 - No arbitrary API requests, shell execution, dynamic backend selection or implicit forwarding.
 - Credentials stay in backend services or process environment. Incoming client tokens are never forwarded to upstreams.
 - Audit events omit request arguments and response payloads.
@@ -59,11 +61,15 @@ See [deployment and provider selection](docs/deployment.md) and [security bounda
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-## Roadmap
+## Operator CLI
+
+Use `coldaisle-operator inspect`, `profile`, and `doctor` for upstream contract discovery and review. The CLI also supports authenticated `list`, `call`, `plan`, `apply`, `status`, and `operations` using the same MCP interface as cloud clients. See the deployment guide for pinned candidate packages and example commands.
+
+## Remaining live validation
 
 - Validate real Mist and UniFi upstream packages and their tool annotations, configuration coverage and output handling.
 - Validate OAuth authorization and private tunnel from hosted ChatGPT and mobile.
-- Add safe cross-vendor diagnostic workflows, stable operation IDs, write readback and asynchronous maintenance jobs.
-- Add a human CLI/dashboard for approved operations, and additional provider integrations as needed.
+- Validate write/readback behavior on isolated real targets; build additional cross-vendor diagnostic workflows.
+- Add an optional dashboard and additional provider integrations as needed.
 
 No personal infrastructure configuration belongs in this repository. Examples use fictional hosts and identifiers.

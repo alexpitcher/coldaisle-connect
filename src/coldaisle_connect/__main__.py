@@ -73,8 +73,12 @@ def make_app(config=None, connector=None, verifier=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        async with manager.run():
-            yield
+        try:
+            async with manager.run():
+                yield
+        finally:
+            if gateway:
+                await gateway.shutdown()
 
     return Starlette(routes=routes, middleware=middleware, lifespan=lifespan)
 

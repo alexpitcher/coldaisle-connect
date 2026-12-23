@@ -2,12 +2,22 @@
   "mist_get_device_stats": {
     "risk": "read",
     "description": "Get device statistics in the approved Mist organization",
-    "fixed_arguments": {"org": "example-lab"}
+    "fixed_arguments": {
+      "org": "example-lab"
+    }
   },
   "mist_update_wlan": {
     "risk": "write",
     "description": "Modify a deliberately approved WLAN",
-    "fixed_arguments": {"org": "example-lab"},
-    "allowed_arguments": {"wlan_id": ["replace-with-approved-wlan-id"]}
+    "fixed_arguments": {
+      "org": "example-lab"
+    },
+    "allowed_arguments": {
+      "wlan_id": [
+        "replace-with-approved-wlan-id"
+      ]
+    },
+    "schema_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "confirmation": "plan"
   }
 }

@@ -11,6 +11,7 @@ dependencies = ["mcp>=1.29,<2", "httpx>=0.28,<1", "PyJWT[crypto]>=2.10,<3", "uvi
 
 [project.scripts]
 coldaisle-connect = "coldaisle_connect.__main__:main"
+coldaisle-operator = "coldaisle_connect.operator:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

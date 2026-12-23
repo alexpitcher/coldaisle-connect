@@ -269,13 +269,10 @@ async def nextcloud(tmp):
         "-e", f"NEXTCLOUD_ADMIN_PASSWORD={password}", "-e", "NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1", "nextcloud:apache")
     until(lambda: httpx.get("http://127.0.0.1:8088/status.php").json().get("installed"), 400, "Nextcloud")
     docker("exec", "-u", "www-data", "it-nc", "php", "occ", "config:app:set", "serverinfo", "token", "--value", token)
-    stored = docker("exec", "-u", "www-data", "it-nc", "php", "occ", "config:app:get", "serverinfo", "token")
     info = "http://127.0.0.1:8088/ocs/v2.php/apps/serverinfo/api/v1/info?format=json"
-    probe = httpx.get(info, headers={"NC-Token": token, "OCS-APIRequest": "true"}, timeout=60)
-    version = docker("exec", "-u", "www-data", "it-nc", "php", "occ", "status", "--output=json")
-    print("token stored as set:", stored == token, "| direct request:", probe.status_code, "|", version)
-    if probe.status_code != 200:
-        print(docker("exec", "it-nc", "sh", "-c", "grep -n -B4 -A14 'function checkAuthorized' apps/serverinfo/lib/Controller/ApiController.php"))
+    headers = {"NC-Token": token, "OCS-APIRequest": "true"}
+    # The web server caches app settings, so a token set from the command line takes a moment to apply.
+    until(lambda: httpx.get(info, headers=headers, timeout=60).status_code == 200, 180, "Nextcloud token")
     env = {"NEXTCLOUD_URL": "http://127.0.0.1:8088", "NEXTCLOUD_TOKEN": token}
     async with provider("coldaisle_connect.providers.storage", env) as call:
         health = await call("sync_health")

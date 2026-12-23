@@ -200,7 +200,8 @@ def describe_changes(rule, merged, observed):
         if not sets:
             continue
         known, before = lookup_path(observed, out_path) if observed is not None else (False, None)
-        change = {"field": in_path, "after": redact(wanted)}
+        key = pointer_parts(in_path)[-1]
+        change = {"field": in_path, "after": redact({key: wanted})[key]}
         if known:
             change["before"] = redact({pointer_parts(out_path)[-1]: before})[pointer_parts(out_path)[-1]]
         changes.append(change)

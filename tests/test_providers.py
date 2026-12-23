@@ -178,8 +178,8 @@ class InventoryTests(Upstream):
         for bad in ({**args, "address": "198.51.100.1"}, {**args, "name": "svc.other.example"},
                     {**args, "name": "www.lab.example"}):
             with self.assertRaises(ValueError):
-                await inventory.run("publish_record", {**bad, "dry_run": False})
-        self.assertTrue((await inventory.run("publish_record", {**args, "dry_run": False}))["verified"])
+                await inventory.run("publish_record", {**bad, "apply": True})
+        self.assertTrue((await inventory.run("publish_record", {**args, "apply": True}))["verified"])
         with self.assertRaises(ValueError):
             await inventory.run("set_record_state", {"name": "www.lab.example", "zone": "lab.example", "enabled": False})
         self.assertNotIn("delete", " ".join(t.name for t in inventory.tools()))

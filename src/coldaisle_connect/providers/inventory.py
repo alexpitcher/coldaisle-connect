@@ -26,7 +26,7 @@ class Inventory:
 
     def tools(self):
         zone = {"enum": self.zones}
-        dry = {"type": "boolean", "description": "Default true: only show what would change"}
+        apply = {"type": "boolean", "description": "Default false: only show what would change"}
         return [
             spec("lookup", "What NetBox and DNS each say about a name or address", ["query"],
                  query={"type": "string", "minLength": 2, "maxLength": 253}),
@@ -35,9 +35,9 @@ class Inventory:
             spec("dependencies", "Records that point at a name or address, to check before changing it", ["target", "zone"],
                  target={"type": "string", "minLength": 2, "maxLength": 253}, zone=zone),
             spec("publish_record", "Add or repoint an address record for a service", ["name", "zone", "address"], "write",
-                 name=HOST, zone=zone, address=ADDRESS, dry_run=dry),
+                 name=HOST, zone=zone, address=ADDRESS, apply=apply),
             spec("set_record_state", "Retire (disable) or restore a record this provider created", ["name", "zone", "enabled"],
-                 "write", name=HOST, zone=zone, enabled={"type": "boolean"}, dry_run=dry),
+                 "write", name=HOST, zone=zone, enabled={"type": "boolean"}, apply=apply),
         ]
 
     async def addresses(self):
@@ -111,7 +111,7 @@ class Inventory:
         taken = [a for a in await self.addresses() if a["address"] == str(address) and a["dns_name"] not in {"", name}]
         plan = {"name": name, "type": kind, "before": here[0]["value"] if here else None, "after": str(address),
                 "warnings": [f"NetBox gives this address to {a['dns_name']}" for a in taken]}
-        if args.get("dry_run", True):
+        if not args.get("apply", False):
             return {**plan, "applied": False}
         key = "ipAddress"
         if here:
@@ -130,7 +130,7 @@ class Inventory:
         if not here or any(not r["owned"] for r in here):
             raise ValueError("only records this server created can be retired or restored")
         plan = {"name": name, "before": [r["enabled"] for r in here], "after": enabled}
-        if args.get("dry_run", True):
+        if not args.get("apply", False):
             return {**plan, "applied": False}
         for r in here:
             await self.change("/api/zones/records/update", {"domain": name, "zone": zone, "type": r["type"],

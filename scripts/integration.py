@@ -200,12 +200,12 @@ async def dns(tmp):
         assert (await call("reconcile", {"zone": "lab.example"}))["conflicts"][0]["name"] == "www.lab.example"
         record = {"name": "svc.lab.example", "zone": "lab.example", "address": "192.0.2.20"}
         assert not (await call("publish_record", record))["applied"]
-        assert (await call("publish_record", {**record, "dry_run": False}))["verified"]
-        assert (await call("publish_record", {**record, "address": "192.0.2.21", "dry_run": False}))["verified"]
-        retire = {"name": "svc.lab.example", "zone": "lab.example", "dry_run": False}
+        assert (await call("publish_record", {**record, "apply": True}))["verified"]
+        assert (await call("publish_record", {**record, "address": "192.0.2.21", "apply": True}))["verified"]
+        retire = {"name": "svc.lab.example", "zone": "lab.example", "apply": True}
         assert (await call("set_record_state", {**retire, "enabled": False}))["verified"]
         assert (await call("set_record_state", {**retire, "enabled": True}))["verified"]
-        await call("publish_record", {**record, "name": "www.lab.example", "dry_run": False}, expect_error=True)
+        await call("publish_record", {**record, "name": "www.lab.example", "apply": True}, expect_error=True)
         assert (await call("lookup", {"query": "www.lab.example"}))["netbox"]
     netbox.should_exit = True
     await task
@@ -269,6 +269,13 @@ async def nextcloud(tmp):
         "-e", f"NEXTCLOUD_ADMIN_PASSWORD={password}", "-e", "NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1", "nextcloud:apache")
     until(lambda: httpx.get("http://127.0.0.1:8088/status.php").json().get("installed"), 400, "Nextcloud")
     docker("exec", "-u", "www-data", "it-nc", "php", "occ", "config:app:set", "serverinfo", "token", "--value", token)
+    stored = docker("exec", "-u", "www-data", "it-nc", "php", "occ", "config:app:get", "serverinfo", "token")
+    info = "http://127.0.0.1:8088/ocs/v2.php/apps/serverinfo/api/v1/info?format=json"
+    probe = httpx.get(info, headers={"NC-Token": token, "OCS-APIRequest": "true"}, timeout=60)
+    version = docker("exec", "-u", "www-data", "it-nc", "php", "occ", "status", "--output=json")
+    print("token stored as set:", stored == token, "| direct request:", probe.status_code, "|", version)
+    if probe.status_code != 200:
+        print(docker("exec", "it-nc", "sh", "-c", "grep -n -B4 -A14 'function checkAuthorized' apps/serverinfo/lib/Controller/ApiController.php"))
     env = {"NEXTCLOUD_URL": "http://127.0.0.1:8088", "NEXTCLOUD_TOKEN": token}
     async with provider("coldaisle_connect.providers.storage", env) as call:
         health = await call("sync_health")

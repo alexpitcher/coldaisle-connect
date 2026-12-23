@@ -8,7 +8,9 @@ from .config import Auth
 class Verifier:
     def __init__(self, config: Auth):
         self.config = config
-        self.keys = jwt.PyJWKClient(config.jwks_url, timeout=5)
+        # Edge filters (e.g. Cloudflare error 1010) block urllib's default User-Agent.
+        self.keys = jwt.PyJWKClient(config.jwks_url, timeout=5,
+                                    headers={"User-Agent": "coldaisle-connect"})
 
     async def verify_token(self, token: str) -> AccessToken | None:
         try:

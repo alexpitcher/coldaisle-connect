@@ -9,6 +9,8 @@ import re
 from importlib.metadata import version
 
 TESTED_CORE = "0.4.135"
+# UniFi object IDs; software-presented devices use UUIDs.
+DEVICE_ID = r"[0-9a-f]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 
 def extra_request_allowed(method, path, site):
@@ -19,7 +21,7 @@ def extra_request_allowed(method, path, site):
     if method == "GET":
         return bool(re.fullmatch(r"(?:stat|rest|list)(?:/[A-Za-z0-9_:-]+)+", rest))
     if method == "PUT":
-        return bool(re.fullmatch(r"rest/device/[0-9a-f]{24}", rest))
+        return bool(re.fullmatch(rf"rest/device/(?:{DEVICE_ID})", rest))
     return False
 
 

@@ -14,6 +14,7 @@ class ExtraRequestTests(unittest.TestCase):
 
     def test_only_single_device_settings_may_be_written(self):
         self.assertTrue(self.allowed("PUT", f"/proxy/network/api/s/default/rest/device/{DEVICE}"))
+        self.assertTrue(self.allowed("PUT", "/proxy/network/api/s/default/rest/device/01234567-89ab-cdef-0123-456789abcdef"))
         for method, path in [("PUT", "/proxy/network/api/s/default/rest/networkconf/" + DEVICE),
                              ("PUT", "/proxy/network/api/s/default/rest/device/" + DEVICE + "/x"),
                              ("PUT", "/proxy/network/api/s/other/rest/device/" + DEVICE),

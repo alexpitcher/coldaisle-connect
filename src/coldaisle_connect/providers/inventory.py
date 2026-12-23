@@ -1,0 +1,171 @@
+"""NetBox addresses against DNS records: lookups, disagreements and safe service publication.
+
+NetBox stays the authority for addresses and is only read. DNS (Technitium) records can be added,
+changed or disabled, never deleted, only in listed zones and only for addresses inside listed
+prefixes. A record this provider did not create is not changed.
+
+Settings: NETBOX_URL, NETBOX_TOKEN, DNS_URL, DNS_TOKEN, DNS_ZONES, IPAM_PREFIXES (comma separated),
+MCP_PORT (8012).
+"""
+import ipaddress
+import os
+
+from .base import Api, client, serve, spec
+
+OWNER = "managed-by:connect"
+HOST = {"type": "string", "pattern": r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"}
+ADDRESS = {"type": "string", "pattern": r"^[0-9a-fA-F:.]{2,45}$"}
+
+
+class Inventory:
+    def __init__(self, netbox, dns, dns_token, zones, prefixes):
+        self.netbox, self.dns = Api(netbox, "NetBox"), Api(dns, "DNS", ("GET", "POST"))
+        self.token = dns_token
+        self.zones = [z.strip(".").lower() for z in zones]
+        self.prefixes = [ipaddress.ip_network(p) for p in prefixes]
+
+    def tools(self):
+        zone = {"enum": self.zones}
+        dry = {"type": "boolean", "description": "Default true: only show what would change"}
+        return [
+            spec("lookup", "What NetBox and DNS each say about a name or address", ["query"],
+                 query={"type": "string", "minLength": 2, "maxLength": 253}),
+            spec("reconcile", "Disagreements between a DNS zone and NetBox: missing, conflicting, duplicate and stale",
+                 ["zone"], zone=zone),
+            spec("dependencies", "Records that point at a name or address, to check before changing it", ["target", "zone"],
+                 target={"type": "string", "minLength": 2, "maxLength": 253}, zone=zone),
+            spec("publish_record", "Add or repoint an address record for a service", ["name", "zone", "address"], "write",
+                 name=HOST, zone=zone, address=ADDRESS, dry_run=dry),
+            spec("set_record_state", "Retire (disable) or restore a record this provider created", ["name", "zone", "enabled"],
+                 "write", name=HOST, zone=zone, enabled={"type": "boolean"}, dry_run=dry),
+        ]
+
+    async def addresses(self):
+        found, offset = [], 0
+        while offset < 5000:
+            page = await self.netbox.get("/api/ipam/ip-addresses/", limit=500, offset=offset)
+            found += [{"address": a["address"].split("/")[0], "dns_name": (a.get("dns_name") or "").lower().strip("."),
+                       "status": a.get("status", {}).get("value"), "description": a.get("description") or None}
+                      for a in page["results"]]
+            offset += 500
+            if not page.get("next"):
+                break
+        return found
+
+    async def records(self, zone):
+        reply = await self.dns.get("/api/zones/records/get", token=self.token, domain=zone, zone=zone, listZone="true")
+        if reply.get("status") != "ok":
+            raise RuntimeError(f"DNS {reply.get('status')}: {reply.get('errorMessage')}")
+        out = []
+        for record in reply["response"]["records"]:
+            data = record.get("rData", {})
+            value = data.get("ipAddress") or data.get("cname") or data.get("ptrName")
+            if value:
+                out.append({"name": record["name"].lower().strip("."), "type": record["type"],
+                            "value": value.lower().strip("."), "enabled": not record.get("disabled", False),
+                            "ttl": record.get("ttl"), "owned": OWNER in (record.get("comments") or "")})
+        return out
+
+    async def change(self, path, params):
+        reply = await self.dns.request("POST", path, data={"token": self.token, **params})
+        if reply.get("status") != "ok":
+            raise RuntimeError(f"DNS {reply.get('status')}: {reply.get('errorMessage')}")
+
+    def inside(self, name, zone):
+        if zone not in self.zones or not (name == zone or name.endswith("." + zone)):
+            raise ValueError("that name is outside the permitted zones")
+
+    async def reconcile(self, zone):
+        records = [r for r in await self.records(zone) if r["type"] in {"A", "AAAA"} and r["enabled"]]
+        addresses = await self.addresses()
+        by_name, by_address = {}, {}
+        for a in addresses:
+            by_address.setdefault(a["address"], []).append(a)
+            if a["dns_name"]:
+                by_name.setdefault(a["dns_name"], []).append(a)
+        conflicts, missing, stale = [], [], []
+        for r in records:
+            known = by_name.get(r["name"])
+            if known and r["value"] not in {a["address"] for a in known}:
+                conflicts.append({"name": r["name"], "dns": r["value"], "netbox": sorted(a["address"] for a in known)})
+            elif r["value"] not in by_address:
+                missing.append({"name": r["name"], "address": r["value"], "absent_from": "netbox"})
+            elif all(a["status"] == "deprecated" for a in by_address[r["value"]]):
+                stale.append({"name": r["name"], "address": r["value"], "reason": "NetBox marks the address deprecated"})
+        published = {r["name"] for r in records}
+        missing += [{"name": a["dns_name"], "address": a["address"], "absent_from": "dns"} for a in addresses
+                    if a["status"] == "active" and (a["dns_name"] == zone or a["dns_name"].endswith("." + zone))
+                    and a["dns_name"] not in published]
+        duplicates = [{"address": k, "netbox_entries": len(v)} for k, v in by_address.items() if len(v) > 1]
+        return {"zone": zone, "conflicts": conflicts, "missing": missing, "stale": stale, "duplicates": duplicates}
+
+    async def publish(self, args):
+        name, zone, address = args["name"], args["zone"], ipaddress.ip_address(args["address"])
+        self.inside(name, zone)
+        if not any(address in prefix for prefix in self.prefixes):
+            raise ValueError("that address is outside the permitted prefixes")
+        kind = "A" if address.version == 4 else "AAAA"
+        here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {kind, "CNAME"}]
+        if any(not r["owned"] for r in here):
+            raise ValueError("a record of that name exists that this server did not create; it is left alone")
+        taken = [a for a in await self.addresses() if a["address"] == str(address) and a["dns_name"] not in {"", name}]
+        plan = {"name": name, "type": kind, "before": here[0]["value"] if here else None, "after": str(address),
+                "warnings": [f"NetBox gives this address to {a['dns_name']}" for a in taken]}
+        if args.get("dry_run", True):
+            return {**plan, "applied": False}
+        key = "ipAddress"
+        if here:
+            await self.change("/api/zones/records/update", {"domain": name, "zone": zone, "type": kind,
+                              key: here[0]["value"], "newIpAddress": str(address), "comments": OWNER})
+        else:
+            await self.change("/api/zones/records/add", {"domain": name, "zone": zone, "type": kind,
+                              key: str(address), "ttl": 300, "comments": OWNER})
+        seen = [r["value"] for r in await self.records(zone) if r["name"] == name and r["type"] == kind]
+        return {**plan, "applied": True, "verified": seen == [str(address)]}
+
+    async def set_state(self, args):
+        name, zone, enabled = args["name"], args["zone"], args["enabled"]
+        self.inside(name, zone)
+        here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {"A", "AAAA"}]
+        if not here or any(not r["owned"] for r in here):
+            raise ValueError("only records this server created can be retired or restored")
+        plan = {"name": name, "before": [r["enabled"] for r in here], "after": enabled}
+        if args.get("dry_run", True):
+            return {**plan, "applied": False}
+        for r in here:
+            await self.change("/api/zones/records/update", {"domain": name, "zone": zone, "type": r["type"],
+                              "ipAddress": r["value"], "disable": "false" if enabled else "true", "comments": OWNER})
+        return {**plan, "applied": True,
+                "verified": all(r["enabled"] == enabled for r in await self.records(zone) if r["name"] == name)}
+
+    async def run(self, name, args):
+        if name == "lookup":
+            wanted = args["query"].lower().strip(".")
+            records = [r for zone in self.zones for r in await self.records(zone) if wanted in r["name"] or wanted == r["value"]]
+            addresses = [a for a in await self.addresses() if wanted in a["dns_name"] or wanted == a["address"]]
+            return {"dns": records[:100], "netbox": addresses[:100]}
+        if name == "reconcile":
+            if args["zone"] not in self.zones:
+                raise ValueError("zone not permitted")
+            return await self.reconcile(args["zone"])
+        if name == "dependencies":
+            if args["zone"] not in self.zones:
+                raise ValueError("zone not permitted")
+            records, targets, found = await self.records(args["zone"]), {args["target"].lower().strip(".")}, []
+            while True:
+                more = [r for r in records if r["value"] in targets and r not in found]
+                if not more:
+                    return {"target": args["target"], "dependents": found}
+                found += more
+                targets |= {r["name"] for r in more}
+        if name == "publish_record":
+            return await self.publish(args)
+        if name == "set_record_state":
+            return await self.set_state(args)
+        raise ValueError("unknown tool")
+
+
+if __name__ == "__main__":
+    env = os.environ
+    serve(Inventory(client(env["NETBOX_URL"], {"Authorization": "Token " + env["NETBOX_TOKEN"]}), client(env["DNS_URL"]),
+                    env["DNS_TOKEN"], env["DNS_ZONES"].split(","), env["IPAM_PREFIXES"].split(",")), 8012)

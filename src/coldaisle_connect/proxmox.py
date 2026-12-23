@@ -1,10 +1,12 @@
 """Proxmox VE provider: statistics, guest power, snapshots and read-only guest-agent queries.
 
-It has no operation that deletes, rolls back, creates or reconfigures a guest, and none that runs
-a command inside one. Those requests are not in the code, whatever the API token would allow.
+It has no operation that deletes, rolls back or overwrites a guest, and none that runs a command
+inside one. The only guest it creates is a restore into a number from PROXMOX_RESTORE_VMIDS that
+is not in use, and the only setting it changes is unplugging that restored guest's network.
 
 Settings: PROXMOX_URL, PROXMOX_TOKEN ("PVEAPIToken=user@realm!name=secret"), PROXMOX_CERT (the
-server certificate to pin, PEM) and optionally MCP_PORT (default 8007). Listens on loopback only.
+server certificate to pin, PEM) and optionally PROXMOX_RESTORE_VMIDS ("9000-9099"), PROXMOX_PROTECTED_VMIDS
+(comma separated, never powered or snapshotted) and MCP_PORT (default 8007). Listens on loopback only.
 
 Run:  python -m coldaisle_connect.proxmox
 """
@@ -80,18 +82,40 @@ TOOLS = [
 ]
 
 
+BACKUP_TOOLS = [
+    spec("run_backup", "Back up one guest now to a backup storage", ["vmid", "storage"], "write", vmid=VMID, storage=TEXT),
+    spec("restore_backup", "Restore a backup as a new, powered-off guest in the rehearsal number range. Never in place",
+         ["node", "volid", "vmid", "storage"], "destructive", node=TEXT, vmid=VMID, storage=TEXT,
+         volid={"type": "string", "pattern": "^[A-Za-z0-9_-]+:backup/[A-Za-z0-9._:/-]+$"}),
+    spec("isolate_restore", "Unplug the network of a restored guest before it is ever started", ["vmid"], "write", vmid=VMID),
+]
+
+
 class Proxmox:
-    def __init__(self, client):
+    def __init__(self, client, restore_range=None, protected=()):
         self.client = client
+        self.restore_range, self.protected = restore_range, set(protected)
+
+    def tools(self):
+        return TOOLS + (BACKUP_TOOLS if self.restore_range else BACKUP_TOOLS[:1])
 
     async def request(self, method, path, **options):
-        if method not in {"GET", "POST"}:
+        if method not in {"GET", "POST"} and not (method == "PUT" and self.rehearsal(path)):
             raise ValueError("method not permitted")
         response = await self.client.request(method, "/api2/json" + path, **options)
         if response.status_code >= 400:
             detail = response.text[:600] if response.text else response.reason_phrase
             raise RuntimeError(f"Proxmox {response.status_code} {response.reason_phrase}: {detail}")
         return response.json().get("data")
+
+    def rehearsal(self, path):
+        found = re.fullmatch(r"/nodes/[^/]+/(?:qemu|lxc)/(\d+)/config", path)
+        return bool(found and self.restore_range and int(found[1]) in self.restore_range)
+
+    async def linked(self, path):
+        """Network devices of a guest that are still plugged in."""
+        config = await self.get(path + "/config")
+        return {k: v for k, v in config.items() if re.fullmatch(r"net\d+", k) and "link_down=1" not in v}
 
     async def get(self, path, **params):
         return await self.request("GET", path, params={k: v for k, v in params.items() if v is not None})
@@ -133,7 +157,37 @@ class Proxmox:
         if name == "guests_without_backup":
             return await self.get("/cluster/backup-info/not-backed-up")
 
+        if name == "restore_backup":
+            vmid, volid = args["vmid"], args["volid"]
+            if not self.restore_range or vmid not in self.restore_range:
+                raise ValueError("restores go only into the rehearsal number range")
+            if any(g.get("vmid") == vmid for g in await self.get("/cluster/resources", type="vm")):
+                raise ValueError("that number is in use; nothing is overwritten")
+            container = "/ct/" in volid or "vzdump-lxc-" in volid
+            data = {"vmid": vmid, "storage": args["storage"], "start": 0, "unique": 1}
+            data.update({"ostemplate": volid, "restore": 1} if container else {"archive": volid})
+            task = await self.request("POST", f"{node}/{'lxc' if container else 'qemu'}", data=data)
+            return {"task": task, "node": args["node"], "vmid": vmid,
+                    "note": "Accepted. When task_status succeeds, call isolate_restore before starting it."}
+
         path, item = await self.guest(args["vmid"])
+        if name in {"start_guest", "interrupt_guest", "create_snapshot"} and args["vmid"] in self.protected:
+            raise ValueError("that guest is protected and is not changed from here")
+        if name == "start_guest" and self.restore_range and args["vmid"] in self.restore_range:
+            if await self.linked(path):
+                raise ValueError("a restored guest must have its network unplugged before it starts")
+        if name == "isolate_restore":
+            if args["vmid"] not in (self.restore_range or ()):
+                raise ValueError("only restored rehearsal guests are changed")
+            plugged = await self.linked(path)
+            if plugged:
+                await self.request("PUT", path + "/config", data={k: v + ",link_down=1" for k, v in plugged.items()})
+            return {"vmid": args["vmid"], "unplugged": sorted(plugged), "isolated": not await self.linked(path)}
+        if name == "run_backup":
+            task = await self.request("POST", f"/nodes/{item['node']}/vzdump", data={
+                "vmid": args["vmid"], "storage": args["storage"], "mode": "snapshot"})
+            return {"task": task, "node": item["node"], "vmid": args["vmid"],
+                    "note": "Accepted, not finished. Check task_status, then storage_content, before reporting success."}
         if name == "guest_status":
             return await self.get(path + "/status/current")
         if name == "guest_history":
@@ -166,7 +220,7 @@ def make_app(proxmox):
 
     @server.list_tools()
     async def list_tools():
-        return TOOLS
+        return proxmox.tools()
 
     @server.call_tool()
     async def call(name, args):
@@ -199,5 +253,8 @@ def client_from_environment(env):
 
 
 if __name__ == "__main__":
-    uvicorn.run(make_app(Proxmox(client_from_environment(os.environ))), host="127.0.0.1",
+    low, _, high = os.environ.get("PROXMOX_RESTORE_VMIDS", "").partition("-")
+    protected = [int(v) for v in os.environ.get("PROXMOX_PROTECTED_VMIDS", "").split(",") if v]
+    uvicorn.run(make_app(Proxmox(client_from_environment(os.environ), range(int(low), int(high) + 1) if high else None,
+                                 protected)), host="127.0.0.1",
                 port=int(os.environ.get("MCP_PORT", "8007")), access_log=False)

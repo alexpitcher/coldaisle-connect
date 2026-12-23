@@ -11,7 +11,8 @@ PINS = {
     "mist": "mistmcp@git+https://github.com/tmunzer/mistmcp@343a9b4",
     "unifi": "unifi-network-mcp==0.62.0",
     # Writes with a Network API key, unmodified. Needs STUB_MODE=false, or it answers from a simulator.
-    "unifi-key": "mcp-unifi==0.36.0",
+    # The package of the same name on PyPI is unrelated; only ever install from this commit.
+    "unifi-key": "mcp-unifi@git+https://github.com/pete-builds/mcp-unifi@946be725ab4335934bdea3de8dab36c1114fefb3",
 }
 UNIFI_KEY_READS = ["list_devices", "get_device_radios", "get_device_stats", "list_clients", "get_client_stats",
                    "get_client_sessions", "list_wlans", "list_networks", "get_network_details", "list_port_profiles",

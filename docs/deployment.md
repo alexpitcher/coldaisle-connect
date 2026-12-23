@@ -103,7 +103,13 @@ For another MCP server, admit named read-only tools with `--provider generic --r
 
 ## UniFi writes with an API key
 
-`--provider unifi-key` targets `mcp-unifi==0.36.0`, which writes with a Network API key and needs no patched launcher or local account. It covers device rename, locate, restart, radio power and channel, switch port state, client block and reconnect, and WLAN changes. It has no status-LED or port-description operation; keep the `unifi` provider for those.
+`--provider unifi-key` targets [pete-builds/mcp-unifi](https://github.com/pete-builds/mcp-unifi) 0.36.0, which writes with a Network API key and needs no patched launcher or local account. It covers device rename, locate, restart, radio power and channel, switch port state, client block and reconnect, and WLAN changes. It has no status-LED or port-description operation; keep the `unifi` provider for those.
+
+Install it only from the reviewed commit; the `mcp-unifi` package on PyPI is a different project.
+
+```sh
+pip install 'mcp-unifi @ git+https://github.com/pete-builds/mcp-unifi@946be725ab4335934bdea3de8dab36c1114fefb3'
+```
 
 Run it with `STUB_MODE=false` (by default it answers from a built-in simulator and changes nothing real), `UNIFI_VERIFY_SSL=true` with `UNIFI_PINNED_CERT` from `mcp-unifi-pin-cert`, and bound to loopback.
 

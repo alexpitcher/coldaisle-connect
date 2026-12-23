@@ -10,6 +10,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from . import local
 from .config import Backend, load
 from .gateway import all_tools, upstream
 from .policy import fingerprint
@@ -102,6 +103,11 @@ def main():
     profile.add_argument("--port",type=int,action="append",default=[],help="Approved spare switch port (repeatable)")
     d = commands.add_parser("doctor",help="Validate configuration and compare upstream tool contracts")
     d.add_argument("--config",required=True)
+    lc = commands.add_parser("local",help="Use the gateway host's own config and credentials; no token needed")
+    lc.add_argument("--config",required=True)
+    lc.add_argument("local_action",choices=["list","call","history"])
+    lc.add_argument("tool",nargs="?"); lc.add_argument("--arguments",help="JSON file or '-' for stdin")
+    lc.add_argument("--yes",action="store_true",help="Required for tools that change equipment")
     for action in ("list","call","plan","apply","status","operations"):
         c = commands.add_parser(action)
         c.add_argument("--url",default="http://127.0.0.1:8765/mcp")
@@ -120,6 +126,18 @@ def main():
             observed = asyncio.run(inspect_backend(backend))
             print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port) if ns.action=="profile" else observed)
             return 0
+        if ns.action == "local":
+            if ns.local_action == "history":
+                print_json(local.history(ns.config))
+                return 0
+            if ns.local_action == "list":
+                print_json(asyncio.run(local.list_tools(ns.config)))
+                return 0
+            if not ns.tool:
+                raise ValueError("name a tool")
+            data, code = asyncio.run(local.call(ns.config, ns.tool, arguments(ns.arguments), ns.yes))
+            print_json(data)
+            return code
         if ns.action == "doctor":
             data = asyncio.run(doctor(load(ns.config)))
             print_json(data)

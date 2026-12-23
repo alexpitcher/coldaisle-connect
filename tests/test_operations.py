@@ -187,3 +187,26 @@ class LiveDiscrepancyTests(OperationTests):
         self.gateway.ledger.finish(op, "unknown", "test")
         self.assertTrue((await self.gateway.call(self.name, self.args, self.scopes, "operator")).isError)
         self.assertEqual(self.session.calls, [])
+
+
+class LocalModeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_writes_need_confirmation_and_history_is_readable(self):
+        from unittest import mock
+        from coldaisle_connect import local
+        config = configuration()
+        with tempfile.TemporaryDirectory() as directory:
+            config.ledger_path = str(Path(directory) / "ledger.db")
+            path = Path(directory) / "config.json"
+            path.write_text(config.model_dump_json())
+            session = Session()
+
+            @asynccontextmanager
+            async def connector(*_):
+                yield session
+
+            with mock.patch.object(local, "Gateway", lambda c, ledger: Gateway(c, connector, ledger)):
+                _, code = await local.call(str(path), "network__restart", {"device": "test-ap"}, False)
+                self.assertEqual((code, session.calls), (1, []))
+                _, code = await local.call(str(path), "network__restart", {"device": "test-ap"}, True)
+                self.assertEqual((code, len(session.calls)), (0, 1))
+                self.assertEqual(local.history(str(path))[0]["state"], "succeeded")

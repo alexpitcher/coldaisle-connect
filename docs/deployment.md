@@ -81,6 +81,16 @@ coldaisle-operator operations
 
 Use `--background` on apply for longer in-flight work. An operation timeout still applies. Use a separately authorized read to confirm current state after an ambiguous timeout. For structured readbacks, configure `readback_tool`, `readback_arguments`, `readback_arguments_from` and optional `readback_expect` mappings of JSON pointers in actual response to expected input. A readback without expectations is an observation, not proof of convergence.
 
+## Operating without the cloud path
+
+On the gateway host, `local` mode needs no access token, identity provider or tunnel. It applies the same policies and needs `--yes` for anything that changes equipment:
+
+```sh
+coldaisle-operator local --config config.json list
+coldaisle-operator local --config config.json call mist__search_device --arguments args.json
+coldaisle-operator local --config config.json history
+```
+
 ## Private service installation
 
 The Linux systemd example in [deploy/coldaisle-connect.service](../deploy/coldaisle-connect.service) assumes a dedicated unprivileged user, a virtualenv under `/opt`, private configuration under `/etc` and owner-only state under `/var/lib`. Review paths, ownership and service policy before enabling. The service and tunnel are independently manageable. Run only one gateway process per ledger. Stop the service or revoke access for emergency containment; the feature flags apply on process reload/restart and do not undo changes already dispatched.

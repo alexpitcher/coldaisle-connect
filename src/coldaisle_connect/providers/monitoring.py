@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .base import NAME, Api, client, serve, spec
+from ..refused import Refused
 
 MAX_SERIES, MAX_POINTS, MAX_SILENCE_MINUTES, STALE_SECONDS = 100, 1000, 1440, 300
 QUERY = {"type": "string", "minLength": 1, "maxLength": 1000}
@@ -100,7 +101,7 @@ class Monitoring:
         if name == "create_silence":
             matchers = args["matchers"]
             if not NARROWING & {m["name"] for m in matchers}:
-                raise ValueError("a silence needs an alertname, instance or service matcher")
+                raise Refused("a silence needs an alertname, instance or service matcher")
             start = datetime.fromtimestamp(self.clock(), timezone.utc)
             reply = await self.alertmanager.request("POST", "/api/v2/silences", json={
                 "matchers": [{**m, "isRegex": False, "isEqual": True} for m in matchers],
@@ -110,7 +111,7 @@ class Monitoring:
         if name == "expire_silence":
             await self.alertmanager.request("DELETE", f"/api/v2/silence/{args['id']}", raw=True)
             return {"id": args["id"], "expired": True}
-        raise ValueError("unknown tool")
+        raise Refused("unknown tool")
 
 
 if __name__ == "__main__":

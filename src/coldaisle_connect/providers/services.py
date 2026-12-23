@@ -14,6 +14,7 @@ import struct
 import httpx
 
 from .base import Api, catalogue, client, scrub, serve, spec
+from ..refused import Refused
 
 ACTIONS = ("start", "stop", "restart")
 
@@ -72,7 +73,7 @@ class Services:
 
     async def act(self, key, action):
         if action not in self.services[key].get("actions", []):
-            raise ValueError(f"{action} is not permitted for this service")
+            raise Refused(f"{action} is not permitted for this service")
         await self.docker.request("POST", f"/containers/{self.services[key]['container']}/{action}", raw=True)
         state = await self.settled(key)
         wanted = "exited" if action == "stop" else "running"
@@ -98,7 +99,7 @@ class Services:
             return await self.act(key, name.removesuffix("_service"))
         command = entry.get("commands", {}).get(args["chore"])
         if not command:
-            raise ValueError("that chore is not defined for this service")
+            raise Refused("that chore is not defined for this service")
         process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
                                                        stderr=asyncio.subprocess.STDOUT, env={"PATH": "/usr/bin:/bin"})
         try:

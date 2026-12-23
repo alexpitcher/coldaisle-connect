@@ -12,6 +12,7 @@ import os
 from urllib.parse import quote
 
 from .base import NAME, Api, catalogue, client, scrub, serve, spec
+from ..refused import Refused
 
 
 class Ci:
@@ -50,7 +51,7 @@ class Ci:
         allowed = job.get("parameters", {})
         for key, value in given.items():
             if key not in allowed or value not in allowed[key]:
-                raise ValueError(f"parameter {key!r} or its value is not allowed for this job")
+                raise Refused(f"parameter {key!r} or its value is not allowed for this job")
         return given
 
     async def run(self, name, args):
@@ -61,7 +62,7 @@ class Ci:
         if name == "trigger":
             return await self.trigger(args["job"], job, args["request_id"], self.parameters(job, args.get("parameters", {})))
         if name == "cancel" and not job.get("cancel"):
-            raise ValueError("this job does not allow cancelling")
+            raise Refused("this job does not allow cancelling")
         return await getattr(self, job["kind"] + "_run")(name, job, args.get("run"))
 
     async def trigger(self, label, job, request_id, parameters):
@@ -105,7 +106,7 @@ class Ci:
         found = await self.github.get(f"{base}/runs/{run}")
         # A run ID from another workflow is another job.
         if not str(found.get("path", "")).startswith(f".github/workflows/{job['workflow']}"):
-            raise ValueError("that run does not belong to this job")
+            raise Refused("that run does not belong to this job")
         if name == "run_status":
             return {k: found.get(k) for k in ("id", "status", "conclusion", "head_branch", "created_at", "updated_at")}
         if name == "run_log":

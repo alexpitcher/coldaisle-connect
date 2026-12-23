@@ -23,6 +23,7 @@ from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
+from .refused import MARK
 
 LOG = logging.getLogger("coldaisle.audit")
 SENSITIVE = re.compile(r"password|passphrase|secret|token|api.?key|private.?key|credential|psk|community|authorization|cookie|pin.?code|magic|claim.?code|auth.?key|x_ssh", re.I)
@@ -873,7 +874,11 @@ class Gateway:
                             structuredContent=result.structuredContent)
                     state = "succeeded" if not result.isError else "unknown" if op else "failed"
                     note = "Upstream returned success" if state == "succeeded" else "Upstream outcome not established"
-                    if op and rule.readback_tool:
+                    # A provider that declined before changing anything must not block the next attempt.
+                    declined = result.isError and any(getattr(c, "text", "").startswith(MARK) for c in raw.content)
+                    if declined:
+                        state, note = "failed", raw.content[0].text
+                    if op and rule.readback_tool and not declined:
                         observed = await self.readback(session,backend,rule,merged)
                         stage("readback")
                         if state != "succeeded":

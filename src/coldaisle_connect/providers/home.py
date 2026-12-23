@@ -8,6 +8,7 @@ import time
 from fnmatch import fnmatchcase
 
 from .base import Api, catalogue, client, serve, spec
+from ..refused import Refused
 
 CONTROLLABLE = {"light", "switch", "input_boolean", "fan"}
 # Never reachable, whatever the catalogue says.
@@ -39,11 +40,11 @@ class Home:
 
     async def state(self, entity):
         if not self.readable(entity):
-            raise ValueError("that entity is not listed")
+            raise Refused("that entity is not listed")
         found = await self.ha.get(f"/api/states/{entity}")
         attributes = found.get("attributes", {})
         if attributes.get("device_class") in UNSAFE_CLASSES and entity.split(".")[0] in CONTROLLABLE:
-            raise ValueError("that device class is not permitted")
+            raise Refused("that device class is not permitted")
         return {"entity": entity, "name": attributes.get("friendly_name"), "state": found.get("state"),
                 "available": found.get("state") not in {"unavailable", "unknown", None},
                 "unit": attributes.get("unit_of_measurement"), "device_class": attributes.get("device_class"),
@@ -70,9 +71,9 @@ class Home:
             return [{"state": p.get("state"), "changed": p.get("last_changed")} for p in (found[0] if found else [])][-500:]
         before = await self.state(entity)
         if not before["controllable"]:
-            raise ValueError("that entity may not be switched")
+            raise Refused("that entity may not be switched")
         if not before["available"]:
-            raise ValueError("the entity is unavailable; nothing was sent")
+            raise Refused("the entity is unavailable; nothing was sent")
         domain, wanted = entity.split(".")[0], name.removeprefix("turn_")
         await self.ha.request("POST", f"/api/services/{domain}/{name}", json={"entity_id": entity})
         after = before

@@ -1,6 +1,7 @@
 """NetBox addresses against DNS records: lookups, disagreements and safe service publication.
 
-NetBox stays the authority for addresses and is only read. DNS (Technitium) records can be added,
+NetBox stays the authority for addresses; the one write to it takes the next free address in a listed
+prefix. DNS (Technitium) records can be added,
 changed or disabled, never deleted, only in listed zones and only for addresses inside listed
 prefixes. A record this provider did not create is not changed.
 
@@ -19,7 +20,7 @@ ADDRESS = {"type": "string", "pattern": r"^[0-9a-fA-F:.]{2,45}$"}
 
 class Inventory:
     def __init__(self, netbox, dns, dns_token, zones, prefixes):
-        self.netbox, self.dns = Api(netbox, "NetBox"), Api(dns, "DNS", ("GET", "POST"))
+        self.netbox, self.dns = Api(netbox, "NetBox", ("GET", "POST")), Api(dns, "DNS", ("GET", "POST"))
         self.token = dns_token
         self.zones = [z.strip(".").lower() for z in zones]
         self.prefixes = [ipaddress.ip_network(p) for p in prefixes]
@@ -34,6 +35,8 @@ class Inventory:
                  ["zone"], zone=zone),
             spec("dependencies", "Records that point at a name or address, to check before changing it", ["target", "zone"],
                  target={"type": "string", "minLength": 2, "maxLength": 253}, zone=zone),
+            spec("allocate_address", "Take the next free address in a listed prefix for a name, recorded in NetBox",
+                 ["prefix", "name"], "write", prefix={"enum": [str(p) for p in self.prefixes]}, name=HOST, apply=apply),
             spec("publish_record", "Add or repoint an address record for a service", ["name", "zone", "address"], "write",
                  name=HOST, zone=zone, address=ADDRESS, apply=apply),
             spec("set_record_state", "Retire (disable) or restore a record this provider created", ["name", "zone", "enabled"],
@@ -99,6 +102,26 @@ class Inventory:
         duplicates = [{"address": k, "netbox_entries": len(v)} for k, v in by_address.items() if len(v) > 1]
         return {"zone": zone, "conflicts": conflicts, "missing": missing, "stale": stale, "duplicates": duplicates}
 
+    async def allocate(self, args):
+        name, prefix = args["name"].lower(), ipaddress.ip_network(args["prefix"])
+        if prefix not in self.prefixes:
+            raise ValueError("that prefix is not permitted")
+        held = [a["address"] for a in await self.addresses()
+                if a["dns_name"] == name and ipaddress.ip_address(a["address"]) in prefix]
+        if held:
+            return {"name": name, "address": held[0], "applied": False, "note": "This name already has an address here"}
+        found = (await self.netbox.get("/api/ipam/prefixes/", prefix=str(prefix)))["results"]
+        if len(found) != 1:
+            raise ValueError("NetBox does not hold exactly one prefix of that kind")
+        path = f"/api/ipam/prefixes/{found[0]['id']}/available-ips/"
+        if not args.get("apply", False):
+            free = await self.netbox.get(path, limit=1)
+            return {"name": name, "address": free[0]["address"].split("/")[0] if free else None, "applied": False}
+        made = await self.netbox.request("POST", path, json={"dns_name": name, "description": OWNER})
+        address = made["address"].split("/")[0]
+        return {"name": name, "address": address, "applied": True,
+                "verified": any(a["address"] == address and a["dns_name"] == name for a in await self.addresses())}
+
     async def publish(self, args):
         name, zone, address = args["name"], args["zone"], ipaddress.ip_address(args["address"])
         self.inside(name, zone)
@@ -158,6 +181,8 @@ class Inventory:
                     return {"target": args["target"], "dependents": found}
                 found += more
                 targets |= {r["name"] for r in more}
+        if name == "allocate_address":
+            return await self.allocate(args)
         if name == "publish_record":
             return await self.publish(args)
         if name == "set_record_state":

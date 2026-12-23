@@ -63,7 +63,7 @@ class Storage:
                 spec("capacity", "Each pool's size, use, health and last scrub"),
                 spec("disks", "Disks with model, size and pool"),
                 spec("storage_alerts", "Alerts the storage system is raising"),
-                spec("storage_jobs", "Recent jobs, including failed ones"),
+                spec("storage_jobs", "Recent jobs this credential may see, including failed ones. A read-only key may see none"),
                 spec("protection", "Snapshot and replication tasks, with failed or stale ones marked"),
                 spec("shares", "Listed shares and whether each is enabled"),
             ]
@@ -93,9 +93,12 @@ class Storage:
         if name == "storage_jobs":
             jobs = await self.truenas.call(METHODS["jobs"])
             # Job arguments can hold credentials, so they are not returned.
-            return [{"id": j.get("id"), "method": j.get("method"), "state": j.get("state"),
+            rows = [{"id": j.get("id"), "method": j.get("method"), "state": j.get("state"),
                      "error": scrub(j["error"], 300) if j.get("error") else None,
                      "finished": when(j.get("time_finished"))} for j in jobs[-100:]]
+            # The system only shows a restricted credential its own jobs, so nothing is not the same as no failures.
+            return {"jobs": rows, "note": None if rows else
+                    "No jobs are visible to this credential. This does not show that none ran or failed; check alerts."}
         if name == "protection":
             out = []
             for kind in ("snapshot_tasks", "replication"):

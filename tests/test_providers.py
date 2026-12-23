@@ -184,6 +184,31 @@ class InventoryTests(Upstream):
             await inventory.run("set_record_state", {"name": "www.lab.example", "zone": "lab.example", "enabled": False})
         self.assertNotIn("delete", " ".join(t.name for t in inventory.tools()))
 
+    async def test_allocation_takes_one_free_address_and_is_not_repeated(self):
+        held = []
+
+        def handle(request):
+            path = request.url.path
+            if path.endswith("/prefixes/"):
+                return {"results": [{"id": 7}]}
+            if path.endswith("/available-ips/"):
+                if request.method == "POST":
+                    held.append(self.address("192.0.2.20", json.loads(request.content)["dns_name"]))
+                    return {"address": "192.0.2.20/24"}
+                return [{"address": "192.0.2.20/24"}]
+            return {"results": held, "next": None}
+
+        upstream = self.client(handle)
+        inventory = Inventory(upstream, upstream, "t", ["lab.example"], ["192.0.2.0/24"])
+        args = {"prefix": "192.0.2.0/24", "name": "svc.lab.example"}
+        self.assertEqual((await inventory.run("allocate_address", args))["address"], "192.0.2.20")
+        self.assertEqual(held, [])
+        self.assertTrue((await inventory.run("allocate_address", {**args, "apply": True}))["verified"])
+        self.assertFalse((await inventory.run("allocate_address", {**args, "apply": True}))["applied"])
+        self.assertEqual(len(held), 1)
+        with self.assertRaises(ValueError):
+            await inventory.run("allocate_address", {**args, "prefix": "198.51.100.0/24"})
+
     async def test_dependencies_follow_chains(self):
         inventory = self.build([self.record("app.lab.example", "web.lab.example", kind="CNAME"),
                                 self.record("web.lab.example", "192.0.2.1")], [])

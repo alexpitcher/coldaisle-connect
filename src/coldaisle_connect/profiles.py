@@ -420,6 +420,9 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
         fixed_arguments=pinned, **preview)
     add("reboot_device", "unifi_reboot_device", "destructive", "Reboot the approved device",
         fixed_arguments=pinned, **{**preview, "confirmation": "plan"})
+    add("upgrade_device", "unifi_upgrade_device", "destructive",
+        "Upgrade the approved device's firmware. It restarts; if the outcome is unknown, read the device before doing anything else",
+        fixed_arguments=pinned, **{**preview, "confirmation": "plan"})
     add("set_ap_radio", "unifi_update_device_radio", "write", "Change channel, width or power on one radio of the approved AP",
         radio_tool="get_device_radio", fixed_arguments=pinned, argument_schema={"type": "object", "properties": {
             "radio": {"enum": ["ng", "na", "6e"]}, "tx_power_mode": {"enum": ["auto", "high", "medium", "low", "custom", None]}},

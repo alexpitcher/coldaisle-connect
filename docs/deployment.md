@@ -145,6 +145,16 @@ coldaisle-operator local --config config.json call mist__search_device --argumen
 coldaisle-operator local --config config.json history
 ```
 
+## Operator console
+
+`coldaisle-operator console --config config.json --port 8770` serves a browser console on loopback
+only and prints a one-time address. It lists what may be done, shows typed forms, previews a change
+before sending it, offers the undo after it, lists past operations and can turn writes off. It runs
+the same policies and checks as every other caller. Reach it from another machine with an SSH port
+forward (`ssh -L 8770:127.0.0.1:8770 gateway-host`); it needs no tunnel or identity provider, so it
+keeps working when the cloud path is down. If the gateway host itself is unreachable, use the vendor
+consoles.
+
 ## Private service installation
 
 The Linux systemd example in [deploy/coldaisle-connect.service](../deploy/coldaisle-connect.service) assumes a dedicated unprivileged user, a virtualenv under `/opt`, private configuration under `/etc` and owner-only state under `/var/lib`. Review paths, ownership and service policy before enabling. The service and tunnel are independently manageable. Run only one gateway process per ledger. Stop the service or revoke access for emergency containment; the feature flags apply on process reload/restart and do not undo changes already dispatched.

@@ -187,6 +187,32 @@ class ConfirmStepTests(Base):
         self.assertEqual(calls, [("delete", {"id": "a"}), ("confirm", {"token": "one-time"})])
 
 
+class EverythingTests(unittest.TestCase):
+    def catalog(self):
+        def tool(name, read=False, destructive=False, extra=()):
+            return {"name": name, "schema_sha256": "a" * 64, "description": name,
+                    "annotations": {"readOnlyHint": read, "destructiveHint": destructive},
+                    "inputSchema": {"type": "object", "properties": {k: {} for k in ("id", *extra)}}}
+        return [tool("list_things", read=True), tool("update_thing", extra=("dry_run",)),
+                tool("delete_thing", destructive=True, extra=("dry_run",)),
+                tool("confirm_destructive_action"), tool("unifi_execute")]
+
+    def test_every_operation_is_admitted_and_deletes_stay_two_step(self):
+        from coldaisle_connect.profiles import propose
+        from coldaisle_connect.config import Rule
+        tools = propose("unifi-key", self.catalog(), everything=True)["tools"]
+        self.assertEqual(sorted(tools), ["delete_thing", "list_things", "update_thing"])
+        self.assertEqual(tools["update_thing"]["confirmation"], "direct")
+        self.assertEqual((tools["delete_thing"]["risk"], tools["delete_thing"]["confirmation"]), ("destructive", "plan"))
+        self.assertNotIn("allowed_arguments", tools["delete_thing"])
+        for rule in tools.values():
+            Rule.model_validate(rule)
+
+    def test_nothing_extra_without_the_opt_in(self):
+        from coldaisle_connect.profiles import propose
+        self.assertNotIn("delete_thing", propose("unifi-key", self.catalog())["tools"])
+
+
 class ErrorDetailTests(unittest.TestCase):
     def error(self, text, risk="write"):
         rule = Rule(risk=risk, description="d", schema_sha256="0" * 64)

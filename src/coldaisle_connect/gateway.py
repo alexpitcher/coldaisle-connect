@@ -178,6 +178,12 @@ def hide(result, values):
         content=[types.TextContent(type="text", text=clean(block.text)) for block in result.content])
 
 
+CONFIRM_WITH_USER = ("STOP. Nothing has changed yet. Show the user the tool, the exact target (by name as well as ID), "
+                     "these arguments and what will be lost or interrupted, then ask them to confirm. Call "
+                     "connect__apply only after the user says yes to this plan. An earlier general instruction "
+                     "is not confirmation.")
+
+
 def lookup_path(data, path):
     try:
         return True, resolve(data, path)
@@ -466,7 +472,8 @@ class Gateway:
                     changes = await self.current(session,backend,rule,merged)
             op = self.ledger.create(subject,name,self.binding(name,rule,args,changes),self.config.plan_ttl_seconds)
             plan = {"operation_id":op,"tool":name,"expires_in_seconds":self.config.plan_ttl_seconds,
-                    "arguments":redact(merged),"risk":rule.risk,"status":"planned"}
+                    "arguments":redact(merged),"risk":rule.risk,"status":"planned",
+                    "next_step":CONFIRM_WITH_USER}
             if changes is not None:
                 plan["changes"] = changes
             return plan
@@ -566,7 +573,7 @@ class Gateway:
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
                     if rule.confirm_tool and not raw.isError:
-                        raw = await self.confirm(session,rule,result_data(raw))
+                        raw = await self.confirm(session,rule,result_data(raw)) or raw
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
                         raw = types.CallToolResult(isError=True, content=raw.content,
                                                    structuredContent=raw.structuredContent)
@@ -612,6 +619,8 @@ class Gateway:
         tool = next((t for t in await all_tools(session) if t.name == rule.confirm_tool), None)
         if tool is None or fingerprint(tool) != rule.confirm_schema_sha256:
             raise ValueError("confirm tool or fingerprint mismatch")
+        if not isinstance(pending,dict) or rule.confirm_token_path.lstrip("/") not in pending:
+            return None  # the provider ran it straight away and queued nothing
         arguments = {rule.confirm_token_argument: resolve(pending,rule.confirm_token_path)}
         jsonschema.validate(arguments,tool.inputSchema)
         return await session.call_tool(tool.name,arguments)

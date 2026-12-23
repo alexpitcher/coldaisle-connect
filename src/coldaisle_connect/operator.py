@@ -120,6 +120,7 @@ def main():
     profile.add_argument("--config",required=True); profile.add_argument("--backend",required=True)
     profile.add_argument("--provider",choices=["mist","unifi","unifi-key","generic"],required=True)
     profile.add_argument("--read",action="append",default=[],help="Generic provider: read-only tool to admit (repeatable)")
+    profile.add_argument("--everything",action="store_true",help="Admit every operation on any object; deletes still need a confirmed plan")
     profile.add_argument("--org"); profile.add_argument("--site"); profile.add_argument("--target")
     profile.add_argument("--port",type=int,action="append",default=[],help="Approved spare switch port (repeatable)")
     for flag, text in (("--wlan", "Approved WLAN ID"), ("--client", "Approved client MAC"),
@@ -152,7 +153,7 @@ def main():
             config = load(ns.config)
             backend = next(b for b in config.backends if b.namespace == ns.backend)
             observed = asyncio.run(inspect_backend(backend))
-            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read,ns.network) if ns.action=="profile" else observed)
+            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read,ns.network,ns.everything) if ns.action=="profile" else observed)
             return 0
         if ns.action == "smoke":
             data = asyncio.run(smoke(ns.url, os.environ.get(ns.token_env)))

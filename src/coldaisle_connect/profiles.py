@@ -3,6 +3,7 @@
 Each policy is a narrow, named operation over one upstream tool. Identifiers are
 supplied by the operator at generation time; none belong in this repository.
 """
+import json
 import re
 import uuid
 
@@ -80,7 +81,7 @@ def mist_radio_schema():
                                     "bandwidth": {"enum": [20, 40, 80]}})}}}}}}
 
 
-def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans=(), clients=(), port_profiles=(), reads=(), networks=()):
+def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans=(), clients=(), port_profiles=(), reads=(), networks=(), everything=False):
     if provider not in PINS and provider != "generic":
         raise ValueError("unknown provider")
     observed = {t["name"]: t for t in catalog}
@@ -121,7 +122,56 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans
         _mist(add, org, site, target, wlans)
     else:
         _unifi(add, target, ports, wlans, clients, port_profiles)
+    if everything:
+        _everything(provider, result, observed, org)
     return {"provider": provider, "candidate_package": PINS.get(provider), "tools": result, "skipped": skipped}
+
+
+# Generic dispatchers run any operation by name, so no policy or confirmation could describe them.
+DISPATCHERS = re.compile(r"execute|batch|tool_index|load_tools|confirm_destructive_action")
+# Writes worth reading back even when any object may be targeted.
+OPEN_READBACK = {"update_wlan": ("list_wlans", "_id", "wlan_id", "/updates",
+                                 ("enabled", "hide_ssid", "name", "wlan_band")),
+                 "rename_device": ("list_devices", "mac", "device_mac", "", ("name",))}
+
+
+def _everything(provider, result, observed, org):
+    """Owner's opt-in: every operation the provider advertises, on any object. Deletes stay two-step."""
+    for upstream, entry in observed.items():
+        if DISPATCHERS.search(upstream):
+            continue
+        notes = entry.get("annotations") or {}
+        name = upstream.removeprefix("mist_").removeprefix("unifi_")
+        properties = entry["inputSchema"].get("properties", {})
+        read = bool(notes.get("readOnlyHint"))
+        # One operation may create, change and delete (Mist configuration objects); treat it as its worst case.
+        deletes = re.search(r"delete|restore", upstream) or '"delete"' in json.dumps(entry["inputSchema"])
+        risk = "read" if read else "destructive" if notes.get("destructiveHint") or deletes else "write"
+        if read and name in result:
+            continue
+        rule = {"risk": risk, "schema_sha256": entry["schema_sha256"], "output_max_bytes": 1_000_000,
+                "description": (entry.get("description") or name.replace("_", " "))[:500]}
+        if name != upstream:
+            rule["upstream_tool"] = upstream
+        fixed = {"org_id": org} if provider == "mist" and "org_id" in properties else {}
+        if not read:
+            rule["confirmation"] = "plan" if risk == "destructive" else "direct"
+            if "dry_run" in properties:
+                fixed["dry_run"] = False
+            if "confirm" in properties:
+                fixed["confirm"] = True
+            confirm = observed.get("confirm_destructive_action")
+            if provider == "unifi-key" and risk == "destructive" and confirm:
+                rule.update(confirm_tool="confirm_destructive_action", confirm_schema_sha256=confirm["schema_sha256"],
+                            confirm_token_path="/token", confirm_token_argument="token")
+        if fixed:
+            rule["fixed_arguments"] = fixed
+        if provider == "unifi-key" and name in OPEN_READBACK:
+            tool, field, argument, root, fields = OPEN_READBACK[name]
+            if tool in result:
+                rule.update(readback_tool=tool, readback_select={field: f"/{argument}"},
+                            readback_expect={f"/{f}": f"{root}/{f}" for f in fields})
+        result[name] = rule
 
 
 def _mist(add, org, site, target, wlans=()):

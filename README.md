@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible MCP policy gateway for existing infrastructure MCP servers. Connect an authenticated cloud agent to your network tools without reproducing vendor APIs or publishing management interfaces.
 
-**Status: integration-ready development.** Synthetic end-to-end MCP tests exercise authenticated writes, actual loopback upstream transport, signed JWTs and policy denial. The operator CLI, provider profile generation, operation ledger and deployment recipes are implemented. Mist reads and device writes have been validated live through the gateway. UniFi writes and the hosted ChatGPT/Codex flow still need validation. Verify policies on isolated targets first.
+**Status: working, partly validated live.** Live through the gateway: Mist device reads and AP name, radio and LED writes; UniFi reads, AP name, LED and 2.4 GHz power writes and a switch port description; UniFi rename with read-back and undo, and locate, through the API-key provider (`--provider unifi-key`); read discovery from hosted ChatGPT through a private tunnel with OAuth. **Not yet validated live:** writes from hosted ChatGPT, Codex, and the newer WLAN, client, locate, reboot, port power-cycle and Mist WLAN operations, which are checked against the pinned provider contracts only. Verify on isolated targets first.
 
 ## Architecture
 
@@ -24,6 +24,9 @@ ChatGPT / Codex / other MCP clients
 - Separate read, write and destructive permissions. Writes are supported but require both a server feature switch and a user scope.
 - Reviewed schema fingerprints, fixed arguments, enumerated values, JSON Pointer constraints and full operator-owned argument schemas constrain targets.
 - One-shot actor-bound write plans, optional direct writes, upstream previews, explicit success checks, readback and background operation status.
+- Writes with a read-back report previous and new values and, when every previous value is known, the call that undoes them. A plan is void if the device changed after it was made.
+- Optional per-subject grants narrow which tools a user sees; `connect__capabilities` says why a tool is unavailable.
+- `connect__find` looks up a device or client by MAC, name or IP across providers, naming sources, outages and disagreements.
 - Durable, single-instance SQLite operation ledger with no raw arguments or vendor payloads. Interrupted writes become unknown, never retried.
 - No arbitrary API requests, shell execution, dynamic backend selection or implicit forwarding.
 - Credentials stay in backend services or process environment. Incoming client tokens are never forwarded to upstreams.
@@ -67,9 +70,8 @@ Use `coldaisle-operator inspect`, `profile`, and `doctor` for upstream contract 
 
 ## Remaining live validation
 
-- Validate real Mist and UniFi upstream packages and their tool annotations, configuration coverage and output handling.
-- Validate OAuth authorization and private tunnel from hosted ChatGPT and mobile.
-- Validate write/readback behavior on isolated real targets; build additional cross-vendor diagnostic workflows.
-- Add an optional dashboard and additional provider integrations as needed.
+- Writes from hosted ChatGPT and Codex, and the newer operations listed under Status.
+- Mobile clients, sign-in expiry and re-authorization.
+- Provider integrations beyond Mist and UniFi. Any reviewed MCP server can be admitted read-only today (`--provider generic`); writes need a curated rule.
 
 No personal infrastructure configuration belongs in this repository. Examples use fictional hosts and identifiers.

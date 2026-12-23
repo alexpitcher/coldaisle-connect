@@ -10,7 +10,13 @@ import uuid
 PINS = {
     "mist": "mistmcp@git+https://github.com/tmunzer/mistmcp@343a9b4",
     "unifi": "unifi-network-mcp==0.62.0",
+    # Writes with a Network API key, unmodified. Needs STUB_MODE=false, or it answers from a simulator.
+    # The package of the same name on PyPI is unrelated; only ever install from this commit.
+    "unifi-key": "mcp-unifi@git+https://github.com/pete-builds/mcp-unifi@946be725ab4335934bdea3de8dab36c1114fefb3",
 }
+UNIFI_KEY_READS = ["list_devices", "get_device_radios", "get_device_stats", "list_clients", "get_client_stats",
+                   "get_client_sessions", "list_wlans", "list_networks", "get_network_details", "list_port_profiles",
+                   "list_events", "list_alarms", "get_site_health", "get_system_info"]
 # Configuration object types that do not normally carry credentials.
 MIST_ORG_OBJECTS = ["org_sites", "org_wlans", "org_wlantemplates", "org_rftemplates",
                     "org_deviceprofiles", "org_sitegroups", "org_networks"]
@@ -31,8 +37,30 @@ UNIFI_READS = {
     "unifi_get_network_health": "Site subsystem health",
     "unifi_list_events": "Recent controller events",
     "unifi_list_alarms": "Controller alarms",
+    "unifi_get_wlan_details": "Configuration of one wireless network (secrets redacted)",
+    "unifi_get_network_details": "Configuration of one network or VLAN",
+    "unifi_get_port_profile_details": "Configuration of one switch port profile",
+    "unifi_get_lldp_neighbors": "LLDP neighbours of a switch",
+    "unifi_list_available_channels": "Radio channels allowed for the site",
+    "unifi_list_blocked_clients": "Clients that are blocked",
+    "unifi_get_client_sessions": "Past connection sessions for clients",
+    "unifi_get_client_wifi_details": "Signal, rate and roaming details for a wireless client",
+    "unifi_list_active_routes": "Active routing table",
+    "unifi_list_routes": "Configured static routes",
+    "unifi_list_nat_rules": "NAT rules",
+    "unifi_list_firewall_zones": "Firewall zones",
+    "unifi_list_firewall_policies": "Firewall policies",
+    "unifi_list_vpn_servers": "VPN servers",
+    "unifi_list_vpn_clients": "VPN client tunnels",
+    "unifi_list_dns_records": "Local DNS records",
+    "unifi_get_ips_events": "Intrusion prevention events",
 }
 MAC = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}"
+OBJECT_ID = r"[0-9a-f]{24}"
+
+
+CORRELATED = {"list_devices", "list_clients", "search_device", "search_client"}
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
 def _channel(extra):
@@ -51,8 +79,8 @@ def mist_radio_schema():
                                     "bandwidth": {"enum": [20, 40, 80]}})}}}}}}
 
 
-def propose(provider, catalog, org=None, target=None, site=None, ports=()):
-    if provider not in PINS:
+def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans=(), clients=(), port_profiles=(), reads=()):
+    if provider not in PINS and provider != "generic":
         raise ValueError("unknown provider")
     observed = {t["name"]: t for t in catalog}
     result, skipped = {}, []
@@ -76,17 +104,26 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=()):
             policy.update(preview_token_path="/preview_token", preview_token_argument="preview_token")
         if name != upstream:
             policy["upstream_tool"] = upstream
+        # Inventory reads that need no caller arguments can answer cross-provider lookups.
+        if name in CORRELATED and not set(entry["inputSchema"].get("required", [])) - set(policy.get("fixed_arguments", {})):
+            policy["correlate"] = True
         result[name] = {"risk": risk, "description": description,
                         "schema_sha256": entry["schema_sha256"], "output_max_bytes": 1_000_000, **policy}
 
-    if provider == "mist":
-        _mist(add, org, site, target)
+    if provider == "generic":
+        # Any reviewed MCP server: admit only the read tools the operator names.
+        for name in reads:
+            add(name, name, "read", (observed.get(name, {}).get("description") or name)[:500])
+    elif provider == "unifi-key":
+        _unifi_key(add, target, ports, wlans, clients, port_profiles)
+    elif provider == "mist":
+        _mist(add, org, site, target, wlans)
     else:
-        _unifi(add, target, ports)
-    return {"provider": provider, "candidate_package": PINS[provider], "tools": result, "skipped": skipped}
+        _unifi(add, target, ports, wlans, clients, port_profiles)
+    return {"provider": provider, "candidate_package": PINS.get(provider), "tools": result, "skipped": skipped}
 
 
-def _mist(add, org, site, target):
+def _mist(add, org, site, target, wlans=()):
     if not org:
         raise ValueError("Mist requires the organization ID")
     uuid.UUID(org)
@@ -107,6 +144,22 @@ def _mist(add, org, site, target):
     add("get_site_objects", "mist_get_configuration_objects", "read",
         "Read site devices (configuration) and site WLANs. Set site_id; computed=true shows effective values",
         fixed_arguments=fixed, allowed_arguments={"object_type": MIST_SITE_OBJECTS})
+    wlans = _ids(wlans, UUID, "WLAN IDs")
+    if wlans:
+        if not site:
+            raise ValueError("Mist WLAN changes require the site ID")
+        uuid.UUID(site)
+        data = {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
+            "enabled": {"type": "boolean"}, "hide_ssid": {"type": "boolean"},
+            "ssid": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"}}}
+        add("set_site_wlan", "mist_update_configuration_objects", "write",
+            "Rename, enable, disable or hide an approved site WLAN. Organization template WLANs are not reachable",
+            fixed_arguments={"org_id": org, "site_id": site, "object_type": "site_wlans", "action_type": "update"},
+            allowed_arguments={"object_id": wlans}, confirmation="direct",
+            argument_schema={"type": "object", "required": ["payload"], "properties": {"payload": data}},
+            readback_tool="get_site_objects", readback_arguments={"object_type": "site_wlans", "site_id": site},
+            readback_arguments_from={"object_id": "/object_id"},
+            readback_expect={f"/result/{k}": f"/payload/{k}" for k in data["properties"]})
     if not (site and target):
         return
     uuid.UUID(site)
@@ -135,35 +188,139 @@ def _mist(add, org, site, target):
         readback_expect={"/result/led": "/payload/led"}, **common)
 
 
-def _unifi(add, target, ports):
+def _ids(values, pattern, what):
+    values = sorted({v.lower() for v in values})
+    if any(not re.fullmatch(pattern, v) for v in values):
+        raise ValueError(f"approved {what} are not in the expected format")
+    return values
+
+
+def _unifi_key(add, target, ports, wlans, clients, port_profiles):
+    for name in UNIFI_KEY_READS:
+        add(name, name, "read", name.replace("_", " ").capitalize())
+    base = {"preview_arguments": {"dry_run": True}, "preview_expect": {"/dry_run": True}, "confirmation": "direct"}
+
+    def write(name, description, fixed=None, risk="write", **policy):
+        options = {**base, **policy, "fixed_arguments": {**(fixed or {}), "dry_run": False}}
+        if risk == "destructive":
+            options["confirmation"] = "plan"
+        add(name, name, risk, description, **options)
+
+    def readback(tool, field, argument, fields, root=""):
+        return {"readback_tool": tool, "readback_select": {field: f"/{argument}"},
+                "readback_expect": {f"/{f}": f"{root}/{f}" for f in fields}}
+
+    wlans = _ids(wlans, OBJECT_ID, "WLAN IDs")
+    if wlans:
+        updates = {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
+            "enabled": {"type": "boolean"}, "hide_ssid": {"type": "boolean"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"}}}
+        write("update_wlan", "Rename, enable, disable or hide an approved wireless network",
+              allowed_arguments={"wlan_id": wlans},
+              argument_schema={"type": "object", "required": ["updates"], "properties": {"updates": updates}},
+              **readback("list_wlans", "_id", "wlan_id", updates["properties"], "/updates"))
+
+    clients = _ids(clients, MAC, "client MACs")
+    if clients:
+        for name, text in (("reconnect_client", "Disconnect an approved client so it reconnects"),
+                           ("block_client", "Block an approved client from the network"),
+                           ("unblock_client", "Unblock an approved client")):
+            write(name, text, allowed_arguments={"mac": clients})
+
+    if not target:
+        return
+    target = target.lower()
+    if not re.fullmatch(MAC, target):
+        raise ValueError("UniFi target must be an approved device MAC")
+    device = {"device_mac": target}
+    if ports:
+        if any(not isinstance(p, int) or not 1 <= p <= 52 for p in ports):
+            raise ValueError("ports must be switch port numbers")
+        profiles = _ids(port_profiles, OBJECT_ID, "port profile IDs")
+        write("set_port_state", "Enable or disable an approved spare switch port, or set its PoE mode or approved profile",
+              device, allowed_arguments={"port_idx": sorted(set(ports))},
+              argument_schema={"type": "object", "properties": {"portconf_id": {"enum": [*profiles, None]}}})
+        return
+    write("rename_device", "Rename the approved device", device,
+          **readback("list_devices", "mac", "device_mac", ["name"]))
+    write("locate_device", "Flash the approved device's locate LED, or stop it", {"mac": target})
+    write("restart_device", "Restart the approved device", {"mac": target}, risk="destructive")
+    write("set_radio_tx_power", "Change transmit power on one radio of the approved AP", device)
+    write("set_radio_channel", "Change channel or width on one radio of the approved AP", device)
+
+
+def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
     for name, description in UNIFI_READS.items():
         add(name.removeprefix("unifi_"), name, "read", description)
+    preview = {"preview_arguments": {"confirm": False},
+               "preview_expect": {"/success": True, "/requires_confirmation": True},
+               "success_expect": {"/success": True}, "confirmation": "direct"}
+    confirm = {"fixed_arguments": {"confirm": True}}
+
+    wlans = _ids(wlans, OBJECT_ID, "WLAN IDs")
+    if wlans:
+        only = {"allowed_arguments": {"wlan_id": wlans}}
+        add("toggle_wlan", "unifi_toggle_wlan", "write", "Enable or disable an approved wireless network",
+            **confirm, **only, **preview)
+        data = {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
+            "enabled": {"type": "boolean"}, "hide_ssid": {"type": "boolean"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"}}}
+        add("set_wlan", "unifi_update_wlan", "write",
+            "Rename, enable, disable or hide an approved wireless network", **confirm, **only,
+            argument_schema={"type": "object", "required": ["update_data"], "properties": {"update_data": data}},
+            readback_tool="get_wlan_details", readback_arguments_from={"wlan_id": "/wlan_id"},
+            readback_expect={f"/details/{k}": f"/update_data/{k}" for k in ("enabled", "hide_ssid", "name")}, **preview)
+        add("delete_wlan", "unifi_delete_wlan", "destructive", "Delete an approved wireless network",
+            **confirm, **only, **{**preview, "confirmation": "plan"})
+
+    clients = _ids(clients, MAC, "client MACs")
+    if clients:
+        only = {"allowed_arguments": {"mac_address": clients}}
+        for name, upstream, text in (
+                ("reconnect_client", "unifi_force_reconnect_client", "Disconnect an approved client so it reconnects"),
+                ("block_client", "unifi_block_client", "Block an approved client from the network"),
+                ("unblock_client", "unifi_unblock_client", "Unblock an approved client"),
+                ("rename_client", "unifi_rename_client", "Set the friendly name of an approved client")):
+            add(name, upstream, "write", text, **confirm, **only, **preview)
+
     if not target:
         return
     target = target.lower()
     if not re.fullmatch(MAC, target):
         raise ValueError("UniFi target must be an approved device MAC")
     pinned = {"mac_address": target, "confirm": True}
-    preview = {"preview_arguments": {"confirm": False},
-               "preview_expect": {"/success": True, "/requires_confirmation": True},
-               "success_expect": {"/success": True}, "confirmation": "direct"}
+
+    def device_readback(field, argument):
+        return {"readback_tool": "get_device_details", "readback_arguments_from": {"mac_address": "/mac_address"},
+                "readback_expect": {f"/device/{field}": f"/{argument}"}}
+
     if ports:
         if any(not isinstance(p, int) or not 1 <= p <= 52 for p in ports):
             raise ValueError("ports must be switch port numbers")
+        ports = sorted(set(ports))
         override = {"type": "object", "additionalProperties": False, "required": ["port_idx"],
-                    "properties": {"port_idx": {"enum": sorted(set(ports))},
+                    "properties": {"port_idx": {"enum": ports},
                                    "name": {"type": "string", "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"},
                                    "poe_mode": {"enum": ["auto", "off"]}}}
+        profiles = _ids(port_profiles, OBJECT_ID, "port profile IDs")
+        if profiles:
+            override["properties"]["portconf_id"] = {"enum": profiles}
         add("set_spare_port", "unifi_set_switch_port_profile", "write",
-            "Set the description or PoE mode of an approved spare switch port",
+            "Set the description, PoE mode or approved port profile of an approved spare switch port",
             fixed_arguments=pinned, argument_schema={"type": "object", "required": ["port_overrides"],
                 "properties": {"port_overrides": {"type": "array", "minItems": 1, "maxItems": 1, "items": override}},
                 "not": {"required": ["remove_port_idxs"]}}, **preview)
+        add("power_cycle_port", "unifi_power_cycle_port", "write", "Power cycle PoE on an approved spare switch port",
+            fixed_arguments=pinned, allowed_arguments={"port_idx": ports}, **preview)
         return
     add("rename_device", "unifi_rename_device", "write", "Rename the approved device",
-        fixed_arguments=pinned, **preview)
+        fixed_arguments=pinned, **device_readback("name", "name"), **preview)
     add("set_device_led", "unifi_set_device_led", "write", "Set the approved device LED (on, off or default)",
+        fixed_arguments=pinned, **device_readback("led_override", "led_state"), **preview)
+    add("locate_device", "unifi_locate_device", "write", "Flash the approved device's locate LED, or stop it",
         fixed_arguments=pinned, **preview)
+    add("reboot_device", "unifi_reboot_device", "destructive", "Reboot the approved device",
+        fixed_arguments=pinned, **{**preview, "confirmation": "plan"})
     add("set_ap_radio", "unifi_update_device_radio", "write", "Change channel, width or power on one radio of the approved AP",
         fixed_arguments=pinned, argument_schema={"type": "object", "properties": {
             "radio": {"enum": ["ng", "na", "6e"]}, "tx_power_mode": {"enum": ["auto", "high", "medium", "low", "custom", None]}},

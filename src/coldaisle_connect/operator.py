@@ -12,6 +12,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from . import local
 from .config import Backend, load
+from .conformance import review
 from .gateway import all_tools, upstream
 from .policy import fingerprint
 from .profiles import propose
@@ -43,21 +44,40 @@ async def doctor(config):
     reports = []
     for backend in config.backends:
         try:
-            catalog = {t["name"]:t for t in await inspect_backend(backend)}
-            issues = []
-            for name,rule in backend.tools.items():
-                tool = catalog.get(rule.upstream_tool or name)
-                if tool is None:
-                    issues.append({"tool":name,"issue":"missing"})
-                elif rule.schema_sha256 and tool["schema_sha256"] != rule.schema_sha256:
-                    issues.append({"tool":name,"issue":"schema drift"})
-                elif rule.risk == "read" and not (tool["annotations"] or {}).get("readOnlyHint"):
-                    issues.append({"tool":name,"issue":"missing read-only annotation"})
-            reports.append({"namespace":backend.namespace,"status":"review" if issues else "ok","issues":issues,
-                            "advertised_tools":len(catalog),"selected_tools":len(backend.tools)})
+            async with asyncio.timeout(30):
+                async with upstream(backend,30) as session:
+                    report = review(backend, await all_tools(session))
+            report["status"] = "review" if report["failures"] else "ok"
+            reports.append(report)
         except Exception:
-            reports.append({"namespace":backend.namespace,"status":"unreachable"})
+            reports.append({"backend":backend.namespace,"status":"unreachable"})
     return {"writes_enabled":config.writes_enabled,"destructive_enabled":config.destructive_enabled,"backends":reports}
+
+
+async def smoke(url, token):
+    """Read-only checks of a deployed gateway: anonymous refusal, discovery and capability report."""
+    endpoint = Backend(namespace="gateway",url=url,tools={})
+    checks = []
+    def record(name, passed, detail=None):
+        checks.append({"check":name,"passed":bool(passed),**({"detail":detail} if detail is not None else {})})
+    async with httpx.AsyncClient(trust_env=False,follow_redirects=False,timeout=30) as anonymous:
+        response = await anonymous.post(endpoint.url,json={"jsonrpc":"2.0","id":1,"method":"tools/list"},
+                                        headers={"Accept":"application/json, text/event-stream"})
+        record("anonymous_request_refused", response.status_code == 401, response.status_code)
+    if token:
+        async with httpx.AsyncClient(headers={"Authorization":f"Bearer {token}"},trust_env=False,
+                                     follow_redirects=False,timeout=95) as http:
+            async with streamable_http_client(endpoint.url,http_client=http) as (r,w,_):
+                async with ClientSession(r,w) as session:
+                    await session.initialize()
+                    names = [t.name for t in await all_tools(session)]
+                    record("tools_discovered", any(not n.startswith("connect__") for n in names), len(names))
+                    result = await session.call_tool("connect__capabilities",{})
+                    rows = (result.structuredContent or {}).get("tools",[])
+                    broken = [row["tool"] for row in rows if row.get("reason") in
+                              {"provider_unreachable","not_advertised","contract_changed_since_review"}]
+                    record("configured_tools_usable", rows and not broken, broken)
+    return {"passed":all(c["passed"] for c in checks),"authenticated":bool(token),"checks":checks}
 
 
 async def client_command(ns):
@@ -98,11 +118,18 @@ def main():
     i.add_argument("--config",required=True); i.add_argument("--backend",required=True)
     profile = commands.add_parser("profile",help="Generate candidate policies from observed provider tools; does not enable them")
     profile.add_argument("--config",required=True); profile.add_argument("--backend",required=True)
-    profile.add_argument("--provider",choices=["mist","unifi"],required=True)
+    profile.add_argument("--provider",choices=["mist","unifi","unifi-key","generic"],required=True)
+    profile.add_argument("--read",action="append",default=[],help="Generic provider: read-only tool to admit (repeatable)")
     profile.add_argument("--org"); profile.add_argument("--site"); profile.add_argument("--target")
     profile.add_argument("--port",type=int,action="append",default=[],help="Approved spare switch port (repeatable)")
+    for flag, text in (("--wlan", "Approved WLAN ID"), ("--client", "Approved client MAC"),
+                       ("--port-profile", "Switch port profile ID that may be assigned")):
+        profile.add_argument(flag, action="append", default=[], help=f"{text} (repeatable)")
     d = commands.add_parser("doctor",help="Validate configuration and compare upstream tool contracts")
     d.add_argument("--config",required=True)
+    sm = commands.add_parser("smoke",help="Read-only checks of a running gateway")
+    sm.add_argument("--url",default="http://127.0.0.1:8765/mcp")
+    sm.add_argument("--token-env",default="CONNECT_ACCESS_TOKEN")
     lc = commands.add_parser("local",help="Use the gateway host's own config and credentials; no token needed")
     lc.add_argument("--config",required=True)
     lc.add_argument("local_action",choices=["list","call","history"])
@@ -124,8 +151,12 @@ def main():
             config = load(ns.config)
             backend = next(b for b in config.backends if b.namespace == ns.backend)
             observed = asyncio.run(inspect_backend(backend))
-            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port) if ns.action=="profile" else observed)
+            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read) if ns.action=="profile" else observed)
             return 0
+        if ns.action == "smoke":
+            data = asyncio.run(smoke(ns.url, os.environ.get(ns.token_env)))
+            print_json(data)
+            return int(not data["passed"])
         if ns.action == "local":
             if ns.local_action == "history":
                 print_json(local.history(ns.config))

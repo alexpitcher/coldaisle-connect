@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import difflib
 import json
 import hashlib
 import logging
@@ -109,11 +111,49 @@ def result_data(result):
     return None
 
 
+class Unsupported(ValueError):
+    pass
+
+
+def names(data):
+    """The names in a provider's list: its keys, or each entry's key or name."""
+    if isinstance(data, dict) and set(data) <= {"result", "results"}:
+        data = next(iter(data.values()), None)
+    if isinstance(data, dict):
+        return set(data)
+    if isinstance(data, list):
+        return {e.get("key") or e.get("name") if isinstance(e, dict) else e for e in data} - {None}
+    return set()
+
+
+def empty_samples(data):
+    """True when a metrics reply has sample lists and every sample is null."""
+    found = []
+
+    def walk(value, in_list=False):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key not in {"start", "end", "interval", "limit", "page", "rt"}:
+                    walk(item, in_list)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, True)
+        elif in_list:
+            found.append(value)
+
+    walk(data)
+    return bool(found) and all(v is None for v in found)
+
+
 def explain(error):
     """Name the field that failed validation, without echoing supplied or upstream values."""
     # The upstream client's task groups wrap errors raised inside a session.
     while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
         error = error.exceptions[0]
+    if isinstance(error, ValueError) and str(error) == "fixed argument override":
+        return " An argument that this server fixes was supplied; leave it out."
+    if isinstance(error, Unsupported):
+        return " " + str(error)
     if not isinstance(error, jsonschema.ValidationError):
         return ""
     where = "/".join(str(part) for part in error.absolute_path) or "arguments"
@@ -331,6 +371,7 @@ class Gateway:
         self.ledger = ledger or Ledger(configuration.ledger_path)
         self.tasks = set()
         self.timings = deque(maxlen=2000)
+        self.locks = {}
         self.routes = {f"{b.namespace}__{name}": (b, name, rule)
                        for b in configuration.backends for name, rule in b.tools.items()}
 
@@ -462,8 +503,18 @@ class Gateway:
                 spec("connect__write_catalog","List permitted plan-required write tools and their argument schemas",{},[],True),
                 spec("connect__plan","Validate and preview a write; no device changes",{"tool":string,"arguments":args},["tool","arguments"],False),
                 spec("connect__apply","Apply an actor-bound one-shot plan using exactly the reviewed arguments",
-                     {"operation_id":string,"tool":string,"arguments":args,"background":{"type":"boolean"}},
+                     {"operation_id":string,"tool":string,"arguments":args,"background":{"type":"boolean"},
+                      "after":{**string,"description":"Apply only if this earlier operation succeeded"}},
                      ["operation_id","tool","arguments"],False),
+            ]
+        if any(r.risk != "read" and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
+            result += [
+                spec("connect__schedule","Run one write later, for example to undo a test change or remove a test "
+                     "resource after a while. Writes that need a plan need the reviewed operation_id",
+                     {"tool":string,"arguments":args,"minutes":{"type":"integer","minimum":1,"maximum":10080},
+                      "operation_id":string},["tool","arguments","minutes"],False),
+                spec("connect__scheduled","List your scheduled writes and how they ended",{},[],True),
+                spec("connect__cancel_scheduled","Cancel a scheduled write that has not started",{"id":string},["id"],False),
             ]
         return result
 
@@ -613,6 +664,40 @@ class Gateway:
         return types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(status))],
                                     structuredContent={"operation":status})
 
+    def schedule(self, args, scopes, subject):
+        name, route = args["tool"], self.routes.get(args["tool"])
+        if not route or route[2].risk == "read" or not self.permitted(name, route[2], scopes, subject):
+            return failure("Write not permitted.")
+        plan = None
+        if route[2].confirmation == "plan":
+            plan = args.get("operation_id")
+            record = plan and self.ledger.get(plan, subject)
+            if not record or record["tool"] != name or record["state"] != "planned":
+                return failure("This write needs a plan first: call connect__plan, confirm with the user, then pass its operation_id.")
+        due = self.ledger.clock() + args["minutes"] * 60
+        job = self.ledger.schedule(subject, scopes, name, args["arguments"], plan, due)
+        return {"id": job, "tool": name, "due_in_minutes": args["minutes"],
+                "note": "Runs once, under the permissions then in force. Cancel with connect__cancel_scheduled."}
+
+    async def run_due(self):
+        for job in self.ledger.take_due():
+            scopes, subject, args = json.loads(job["scopes"]), job["subject"], json.loads(job["arguments"])
+            try:
+                if job["plan"]:
+                    result = await self.apply(job["plan"], job["tool"], args, scopes, subject)
+                else:
+                    result = await self.call(job["tool"], args, scopes, subject)
+                text = "".join(block.text for block in result.content)
+                self.ledger.finish_scheduled(job["id"], "failed" if result.isError else "done", text)
+            except Exception:
+                self.ledger.finish_scheduled(job["id"], "failed", "Outcome unknown; inspect live state")
+
+    async def scheduler(self):
+        """The service's own timer for scheduled writes."""
+        while True:
+            await self.run_due()
+            await asyncio.sleep(20)
+
     async def reconcile(self, op, name, args, scopes, subject):
         """Read live state for an uncertain write. It never writes."""
         record = self.ledger.get(op, subject)
@@ -655,7 +740,17 @@ class Gateway:
                     return await self.capabilities(scopes, subject)
                 if name == "connect__plan":
                     return await self.plan(args["tool"],args["arguments"],scopes,subject)
+                if name == "connect__schedule":
+                    return self.schedule(args, scopes, subject)
+                if name == "connect__scheduled":
+                    return {"scheduled": self.ledger.scheduled(subject)}
+                if name == "connect__cancel_scheduled":
+                    return {"cancelled": self.ledger.cancel_scheduled(args["id"], subject)}
                 if name == "connect__apply":
+                    if args.get("after"):
+                        first = self.ledger.get(args["after"],subject)
+                        if not first or first["state"] != "succeeded":
+                            return failure("The operation this depends on has not succeeded; the plan was not consumed.")
                     return await self.apply(args["operation_id"],args["tool"],args["arguments"],scopes,subject,args.get("background",False))
             except Exception:
                 return failure("Control operation rejected.")
@@ -668,12 +763,23 @@ class Gateway:
             return failure("Use connect__plan and connect__apply for this write.")
         op = None
         if rule.risk != "read":
+            if len(self.tasks) >= self.config.max_running_writes:
+                return failure("Too many writes are running; nothing was sent. Retry when one finishes.")
             binding = self.binding(name,rule,args)
             if self.ledger.unresolved(subject,binding):
                 return failure("An identical write is running or has an unknown outcome. Read live state before retrying.")
             op = self.ledger.create(subject,name,binding,self.config.plan_ttl_seconds,state="running")
             return await self.settle(op,name,args,scopes,subject)
         return await self.execute(name,args,scopes,subject,op)
+
+    def target_lock(self, name, args):
+        backend, _, rule = self.routes[name]
+        if rule.risk == "read":
+            return contextlib.nullcontext()
+        keys = {k: v for k, v in {**args, **rule.fixed_arguments}.items()
+                if isinstance(v, str) and re.search(r"(^|_)(id|mac|vmid|node|mac_address|device_mac)$", k)}
+        key = (backend.namespace, canonical(keys))
+        return self.locks.setdefault(key, asyncio.Lock())
 
     async def execute(self,name,args,scopes,subject,op=None):
         backend, original, rule = self.routes[name]
@@ -695,12 +801,16 @@ class Gateway:
         try:
             if not self.permitted(name,rule,scopes,subject):
                 raise ValueError("permission revoked")
-            async with asyncio.timeout(self.config.timeout_seconds):
+            # The deadline starts once this write holds its device, not while it queues.
+            async with self.target_lock(name, args), asyncio.timeout(self.config.timeout_seconds):
+                stage("queue")
                 async with self.connector(backend,self.config.timeout_seconds) as session:
                     stage("connect")
                     tool = await self.lookup(session,original,rule)
                     stage("discover")
                     merged = self.validate(tool,rule,args)
+                    if rule.choices_tool:
+                        await self.check_choice(session,backend,rule,merged)
                     if rule.preview_arguments:
                         preview_args = {**merged, **rule.preview_arguments}
                         jsonschema.validate(preview_args,tool.inputSchema)
@@ -729,6 +839,10 @@ class Gateway:
                         raw = types.CallToolResult(isError=True, content=raw.content,
                                                    structuredContent=raw.structuredContent)
                     result = hide(sanitize(raw,rule),secrets(merged))
+                    if rule.choices_tool and not result.isError and empty_samples(result_data(result)):
+                        result = types.CallToolResult(content=result.content + [types.TextContent(type="text",
+                            text="The name is supported; there are no samples for this interval.")],
+                            structuredContent=result.structuredContent)
                     state = "succeeded" if not result.isError else "unknown" if op else "failed"
                     note = "Upstream returned success" if state == "succeeded" else "Upstream outcome not established"
                     if op and rule.readback_tool:
@@ -798,6 +912,21 @@ class Gateway:
             return MISSING if len(found) > 1 else found[0] if found else None
         except Exception:
             return MISSING
+
+    async def check_choice(self,session,backend,rule,merged):
+        try:
+            wanted = resolve(merged,rule.choices_argument)
+            reader = backend.tools[rule.choices_tool]
+            tool = await self.lookup(session,rule.choices_tool,reader)
+            reply = await session.call_tool(tool.name,self.validate(tool,reader,dict(rule.choices_arguments)))
+            known = names(None if reply.isError else result_data(reply))
+        except Exception:
+            return  # the list is a convenience; the provider still judges the request
+        unknown = [w for w in str(wanted).split(",") if known and w not in known]
+        if unknown:
+            close = difflib.get_close_matches(unknown[0], sorted(known), n=5, cutoff=0.4)
+            raise Unsupported(f"Unsupported name {unknown[0]!r}." + (f" Close matches: {', '.join(close)}." if close else
+                              " List the supported names with the constants tool."))
 
     def metrics(self):
         """Latency of recent calls in this process, by tool and stage. No arguments or replies are kept."""

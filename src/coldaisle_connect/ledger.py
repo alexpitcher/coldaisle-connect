@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import hmac
+import json
 import os
 import sqlite3
 import time
@@ -41,6 +42,11 @@ class Ledger:
           expires REAL NOT NULL, updated REAL NOT NULL, note TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS scheduled (
+          id TEXT PRIMARY KEY, actor TEXT NOT NULL, subject TEXT NOT NULL, scopes TEXT NOT NULL,
+          tool TEXT NOT NULL, arguments TEXT NOT NULL, plan TEXT, due REAL NOT NULL,
+          state TEXT NOT NULL, note TEXT NOT NULL
+        );
         """)
         self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('hmac', ?)", (os.urandom(32),))
         self.key = self.db.execute("SELECT value FROM metadata WHERE key='hmac'").fetchone()[0]
@@ -94,6 +100,36 @@ class Ledger:
     def list(self, subject):
         ids = self.db.execute("SELECT id FROM operations WHERE actor=? ORDER BY created DESC LIMIT 50", (self.actor(subject),))
         return [self.get(row[0], subject) for row in ids.fetchall()]
+
+    def schedule(self, subject, scopes, tool, arguments, plan, due):
+        job = str(uuid.uuid4())
+        self.db.execute("INSERT INTO scheduled VALUES (?,?,?,?,?,?,?,?,'waiting','')",
+                        (job, self.actor(subject), subject, json.dumps(sorted(scopes)), tool, json.dumps(arguments), plan, due))
+        if plan:  # keep the reviewed plan usable until it is due
+            self.db.execute("UPDATE operations SET expires=? WHERE id=? AND actor=? AND state='planned'",
+                            (due + 3600, plan, self.actor(subject)))
+        return job
+
+    def scheduled(self, subject):
+        rows = self.db.execute("""SELECT id,tool,arguments,due,state,note FROM scheduled WHERE actor=?
+          ORDER BY due DESC LIMIT 50""", (self.actor(subject),))
+        return [{**dict(row), "arguments": json.loads(row["arguments"])} for row in rows.fetchall()]
+
+    def cancel_scheduled(self, job, subject):
+        cursor = self.db.execute("UPDATE scheduled SET state='cancelled' WHERE id=? AND actor=? AND state='waiting'",
+                                 (job, self.actor(subject)))
+        return cursor.rowcount == 1
+
+    def take_due(self):
+        """Claim due jobs before running them, so a crash cannot run one twice."""
+        rows = [dict(r) for r in self.db.execute("SELECT * FROM scheduled WHERE state='waiting' AND due<=?",
+                                                 (self.clock(),)).fetchall()]
+        for row in rows:
+            self.db.execute("UPDATE scheduled SET state='started' WHERE id=?", (row["id"],))
+        return rows
+
+    def finish_scheduled(self, job, state, note):
+        self.db.execute("UPDATE scheduled SET state=?, note=?, subject='' WHERE id=?", (state, note[:500], job))
 
     def close(self):
         self.db.close()

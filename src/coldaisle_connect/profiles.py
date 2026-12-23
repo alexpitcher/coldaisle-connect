@@ -187,7 +187,8 @@ def _mist(add, org, site, target, wlans=()):
     add("get_stats", "mist_get_stats", "read", where + "Live org or site statistics, including APs and clients", fixed_arguments=fixed)
     add("troubleshoot", "mist_troubleshoot", "read", where + "Marvis troubleshooting for a site or client", fixed_arguments=fixed)
     add("get_sle", "mist_get_sle", "read", "Service level experience for a site")
-    add("get_insight_metrics", "mist_get_insight_metrics", "read", "Insight metrics for a site, client or AP")
+    add("get_insight_metrics", "mist_get_insight_metrics", "read", "Insight metrics for a site, client or AP",
+        choices_tool="get_constants", choices_arguments={"object_type": "insight_metrics"}, choices_argument="/metric")
     add("get_site_rrm_info", "mist_get_site_rrm_info", "read", "RF channel planning, neighbours and events for a site")
     add("list_rogue_devices", "mist_list_rogue_devices", "read", "Neighbouring and rogue APs heard at a site")
     add("get_org_objects", "mist_get_configuration_objects", "read",

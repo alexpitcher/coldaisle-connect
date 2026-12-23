@@ -39,6 +39,10 @@ class Rule(Strict):
     confirm_token_argument: str | None = None
     # For exact undo: was there an explicit setting before the write? If not, restoring values is not
     # enough and restore_tool removes what the write created.
+    # Check a name against the provider's own list first, so a typo is not mistaken for "no data".
+    choices_tool: str | None = None
+    choices_arguments: dict[str, object] = Field(default_factory=dict)
+    choices_argument: str | None = None
     prior_tool: str | None = None
     prior_arguments_from: dict[str, str] = Field(default_factory=dict)
     prior_items: str | None = None
@@ -185,6 +189,7 @@ class Config(Strict):
     destructive_enabled: bool = False
     timeout_seconds: int = Field(default=30, ge=1, le=90)
     ledger_path: str = "operations.local.db"
+    max_running_writes: int = Field(default=16, ge=1, le=100)
     write_wait_seconds: float = Field(default=20, ge=0, le=60)  # then answer "running" and finish in the background
     plan_ttl_seconds: int = Field(default=300, ge=10, le=3600)
     max_background_operations: int = Field(default=4, ge=1, le=20)
@@ -202,6 +207,9 @@ class Config(Strict):
             raise ValueError("connect is a reserved namespace")
         for b in self.backends:
             for rule in b.tools.values():
+                if rule.choices_tool is not None and (not rule.choices_argument or b.tools.get(rule.choices_tool) is None
+                                                      or b.tools[rule.choices_tool].risk != "read"):
+                    raise ValueError("choices_tool needs a read tool on the same backend and an argument pointer")
                 if rule.prior_tool is not None:
                     if b.tools.get(rule.prior_tool) is None or b.tools[rule.prior_tool].risk != "read":
                         raise ValueError("prior_tool must reference a configured read tool on the same backend")

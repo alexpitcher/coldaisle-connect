@@ -56,7 +56,7 @@ def main():
     finally:
         process.terminate()
         process.wait(timeout=10)
-    sets = [{"org": ID, "site": ID, "target": ID, "wlans": [ID]}] if provider == "mist" else [{"target": MAC, "wlans": ["0" * 24], "clients": [MAC]},
+    sets = [{"org": ID, "site": ID, "target": ID, "wlans": [ID]}] if provider == "mist" else [{"target": MAC, "wlans": ["0" * 24], "clients": [MAC], **({"networks": ["2" * 24]} if provider == "unifi-key" else {})},
                                                              {"target": MAC, "ports": [10], "port_profiles": ["1" * 24]}]
     failed = False
     for arguments in sets:

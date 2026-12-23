@@ -539,7 +539,8 @@ class Gateway:
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
-                        raw = failure("Upstream operation did not satisfy expected success condition.")
+                        raw = types.CallToolResult(isError=True, content=raw.content,
+                                                   structuredContent=raw.structuredContent)
                     data = result_data(raw)
                     if isinstance(data,dict) and (data.get("success") is False or data.get("error") is True):
                         raw = types.CallToolResult(isError=True, content=raw.content,

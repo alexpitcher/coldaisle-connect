@@ -34,7 +34,7 @@ def make_app(config=None, connector=None, verifier=None):
                                inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
                                annotations=types.ToolAnnotations(readOnlyHint=True))]
         token = get_access_token()
-        return await gateway.list_tools(token.scopes) if token else []
+        return await gateway.list_tools(token.scopes, token.subject) if token else []
 
     @server.call_tool(validate_input=False)
     async def call(name, args):

@@ -1,6 +1,6 @@
 """Check curated profiles against the real pinned provider servers, without credentials.
 
-Usage: provider_contract.py mist|unifi /path/to/provider-executable
+Usage: provider_contract.py mist|unifi|unifi-key /path/to/provider-executable
 Starts the provider on loopback with placeholder settings, lists its tools and
 fails if any curated policy no longer matches an advertised schema.
 """
@@ -24,6 +24,10 @@ def command(provider, executable):
     if provider == "mist":
         env |= {"MISTMCP_ENABLE_WRITE_TOOLS": "true", "MISTMCP_DISABLE_ELICITATION": "true"}
         return [executable, "-t", "http", "--host", "127.0.0.1", "--port", str(PORT)], env
+    if provider == "unifi-key":
+        env |= {"MCP_TRANSPORT": "streamable-http", "MCP_PORT": str(PORT), "STUB_MODE": "true",
+                "MCP_UNIFI_AUTH_REQUIRED": "false"}
+        return [executable], env
     env |= {"UNIFI_NETWORK_HOST": "127.0.0.1", "UNIFI_NETWORK_PORT": "9", "UNIFI_NETWORK_API_KEY": "placeholder",
             "UNIFI_MCP_HTTP_ENABLED": "true", "UNIFI_MCP_HTTP_TRANSPORT": "streamable-http",
             "UNIFI_MCP_HOST": "127.0.0.1", "UNIFI_MCP_PORT": str(PORT), "UNIFI_MCP_HTTP_FORCE": "true",
@@ -52,7 +56,8 @@ def main():
     finally:
         process.terminate()
         process.wait(timeout=10)
-    sets = [{"org": ID, "site": ID, "target": ID}] if provider == "mist" else [{"target": MAC}, {"target": MAC, "ports": [10]}]
+    sets = [{"org": ID, "site": ID, "target": ID, "wlans": [ID]}] if provider == "mist" else [{"target": MAC, "wlans": ["0" * 24], "clients": [MAC]},
+                                                             {"target": MAC, "ports": [10], "port_profiles": ["1" * 24]}]
     failed = False
     for arguments in sets:
         proposal = propose(provider, catalog, **arguments)

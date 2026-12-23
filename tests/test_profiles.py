@@ -76,3 +76,29 @@ class PreviewTokenTests(unittest.TestCase):
         rule = propose("unifi", catalog, target="02:00:00:00:00:01")["tools"]["rename_device"]
         self.assertEqual(rule["preview_token_argument"], "preview_token")
         self.assertIn("preview_token", rule["fixed_arguments"])
+
+
+def _catalog(*names):
+    read = {"unifi_get_device_details", "unifi_get_wlan_details"}
+    keys = ("mac_address", "name", "led_state", "enabled", "confirm", "wlan_id", "update_data", "port_overrides",
+            "remove_port_idxs", "port_idx", "radio", "tx_power_mode")
+    return [{"name": n, "schema_sha256": "0" * 64, "annotations": {"readOnlyHint": n in read},
+             "inputSchema": {"properties": {k: {} for k in keys}}} for n in names]
+
+
+class OperationCoverageTests(unittest.TestCase):
+    MAC = "02:00:00:00:00:01"
+
+    def test_network_and_client_writes_require_approved_ids(self):
+        catalog = _catalog("unifi_toggle_wlan", "unifi_block_client", "unifi_reboot_device")
+        self.assertEqual(propose("unifi", catalog)["tools"], {})
+        tools = propose("unifi", catalog, wlans=["A" * 24], clients=[self.MAC], target=self.MAC)["tools"]
+        self.assertEqual(tools["toggle_wlan"]["allowed_arguments"], {"wlan_id": ["a" * 24]})
+        self.assertEqual(tools["block_client"]["allowed_arguments"], {"mac_address": [self.MAC]})
+        self.assertEqual((tools["reboot_device"]["risk"], tools["reboot_device"]["confirmation"]), ("destructive", "plan"))
+        for rule in tools.values():
+            Rule.model_validate(rule)
+        with self.assertRaises(ValueError):
+            propose("unifi", catalog, wlans=["not-an-id"])
+        with self.assertRaises(ValueError):
+            propose("unifi", catalog, clients=["everyone"])

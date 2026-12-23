@@ -71,7 +71,8 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
         result=await self.apply(op)
         self.assertTrue(result.isError)
         self.assertEqual(self.gateway.ledger.get(op,"operator")["state"],"unknown")
-        self.assertEqual([x[0] for x in self.session.calls],["restart","status"])
+        # current state at plan, apply and dispatch, then the write and its readback
+        self.assertEqual([x[0] for x in self.session.calls],["status","status","status","restart","status"])
 
     async def test_provider_preview_failure_stops_dispatch(self):
         original=tool("restart")

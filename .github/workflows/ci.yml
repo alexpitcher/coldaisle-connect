@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [mist, unifi]
+        provider: [mist, unifi, unifi-key]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -83,6 +83,13 @@ jobs:
           /tmp/provider/bin/python -m pip install --quiet 'unifi-network-mcp==0.62.0'
           /tmp/provider/bin/python -m pip check
           python scripts/provider_contract.py unifi /tmp/provider/bin/unifi-network-mcp
+      - name: Install UniFi API-key provider
+        if: matrix.provider == 'unifi-key'
+        run: |
+          python -m venv /tmp/provider
+          /tmp/provider/bin/python -m pip install --quiet 'mcp-unifi==0.36.0'
+          /tmp/provider/bin/python -m pip check
+          python scripts/provider_contract.py unifi-key /tmp/provider/bin/mcp-unifi
   units:
     runs-on: ubuntu-latest
     steps:

@@ -20,6 +20,7 @@ class Rule(Strict):
     fixed_arguments: dict[str, object] = Field(default_factory=dict)
     allowed_arguments: dict[str, list[object]] = Field(default_factory=dict)
     allow_plain_text: bool = False
+    correlate: bool = False  # include this read in connect__find
     schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     confirmation: Literal["plan", "direct"] = "plan"
     nested_allowlist: dict[str, list[object]] = Field(default_factory=dict)
@@ -35,9 +36,12 @@ class Rule(Strict):
     readback_arguments: dict[str, object] = Field(default_factory=dict)
     readback_arguments_from: dict[str, str] = Field(default_factory=dict)
     readback_expect: dict[str, str] = Field(default_factory=dict)
+    readback_select: dict[str, str] = Field(default_factory=dict)  # list replies: item field -> argument pointer
 
     @model_validator(mode="after")
     def check_constraints(self):
+        if self.correlate and self.risk != "read":
+            raise ValueError("only read tools can be correlated")
         if self.risk != "read" and not self.schema_sha256:
             raise ValueError("mutating tools require a reviewed schema fingerprint")
         if self.risk == "destructive" and self.confirmation != "plan":
@@ -55,11 +59,11 @@ class Rule(Strict):
             raise ValueError("preview overrides must be operator-fixed mutation arguments")
         if self.preview_token_argument and self.preview_token_argument not in self.fixed_arguments:
             raise ValueError("preview token argument must be operator controlled")
-        for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.success_expect, *self.preview_expect]:
+        for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.readback_select.values(), *self.success_expect, *self.preview_expect]:
             pointer_parts(path)
         if self.readback_arguments.keys() & self.readback_arguments_from.keys():
             raise ValueError("readback argument sources overlap")
-        if not self.readback_tool and (self.readback_arguments or self.readback_arguments_from or self.readback_expect):
+        if not self.readback_tool and (self.readback_arguments or self.readback_arguments_from or self.readback_expect or self.readback_select):
             raise ValueError("readback mappings require a readback tool")
         if any(not values for values in [*self.allowed_arguments.values(), *self.nested_allowlist.values()]):
             raise ValueError("argument allowlists may not be empty")
@@ -122,6 +126,8 @@ class Auth(Strict):
     read_scope: str = "connect.read"
     write_scope: str = "connect.write"
     destructive_scope: str = "connect.destructive"
+    # Optional per-subject narrowing: a listed subject sees only tools matching these name patterns.
+    grants: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("issuer", "jwks_url", "resource_url")
     @classmethod
@@ -136,6 +142,8 @@ class Auth(Strict):
         scopes = {self.read_scope, self.write_scope, self.destructive_scope}
         if len(scopes) != 3 or any(not s or " " in s for s in scopes):
             raise ValueError("three distinct scopes are required")
+        if not self.grants.keys() <= set(self.subjects):
+            raise ValueError("grants may only name configured subjects")
         return self
 
 

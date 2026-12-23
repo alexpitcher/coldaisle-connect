@@ -81,6 +81,40 @@ coldaisle-operator operations
 
 Use `--background` on apply for longer in-flight work. An operation timeout still applies. Use a separately authorized read to confirm current state after an ambiguous timeout. For structured readbacks, configure `readback_tool`, `readback_arguments`, `readback_arguments_from` and optional `readback_expect` mappings of JSON pointers in actual response to expected input. A readback without expectations is an observation, not proof of convergence.
 
+## Change safety
+
+For a write rule with `readback_tool` and `readback_expect`, the gateway reads the device first. `connect__plan` returns `changes` (before and after), and `connect__apply` refuses if those previous values no longer match. Every completed write reports `changes`, plus `undo` when all previous values are known and none is secret. Nothing is retried or undone automatically.
+
+## Limiting what a user can reach
+
+Add `grants` under `auth`, keyed by subject, with tool name patterns:
+
+```json
+"grants": {"example-viewer": ["mist__get_*", "unifi__list_*"]}
+```
+
+A listed subject sees and can call only matching tools. Grants narrow scopes and feature switches; they never add permission. Subjects without an entry are unchanged.
+
+## More operations
+
+`coldaisle-operator profile` writes change rules only for identifiers you approve: `--target` (device), `--port` with optional `--port-profile`, `--wlan` and `--client`. Disruptive operations such as reboot and WLAN deletion are `destructive` and always need a plan. Creating WLANs is not offered, because it would put a passphrase in a chat.
+
+For another MCP server, admit named read-only tools with `--provider generic --read <tool>`. `examples/reference_provider.py` shows what a provider needs for diffs and undo.
+
+## UniFi writes with an API key
+
+`--provider unifi-key` targets `mcp-unifi==0.36.0`, which writes with a Network API key and needs no patched launcher or local account. It covers device rename, locate, restart, radio power and channel, switch port state, client block and reconnect, and WLAN changes. It has no status-LED or port-description operation; keep the `unifi` provider for those.
+
+Run it with `STUB_MODE=false` (by default it answers from a built-in simulator and changes nothing real), `UNIFI_VERIFY_SSL=true` with `UNIFI_PINNED_CERT` from `mcp-unifi-pin-cert`, and bound to loopback.
+
+## Checks after install or upgrade
+
+`coldaisle-operator doctor --config config.json` compares every rule with what the provider advertises now; a changed contract disables the tool until you review it. `coldaisle-operator smoke` checks a running gateway without changing anything: anonymous requests are refused and, with `CONNECT_ACCESS_TOKEN` set, tools are discovered and usable.
+
+## Releases and rollback
+
+Install a pinned commit. Before upgrading, record the running commit and keep the configuration. After upgrading run `doctor` and `smoke`; if either fails, reinstall the previous commit. A new provider version can change contract fingerprints, so regenerate and review rules together with it. The launcher for UniFi API-key writes refuses untested library versions. It allows single-device settings only: WLAN, client, locate, reboot and power-cycle writes are refused with an API key and need either the `unifi-key` provider below or a dedicated local controller account.
+
 ## Operating without the cloud path
 
 On the gateway host, `local` mode needs no access token, identity provider or tunnel. It applies the same policies and needs `--yes` for anything that changes equipment:

@@ -6,6 +6,8 @@ import json
 import hashlib
 import logging
 import re
+import time
+from fnmatch import fnmatchcase
 from contextlib import asynccontextmanager
 from copy import deepcopy
 
@@ -13,9 +15,10 @@ import httpx
 import jsonschema
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
+from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
-from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches
+from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
 
 LOG = logging.getLogger("coldaisle.audit")
 SENSITIVE = re.compile(r"password|passphrase|secret|token|api.?key|private.?key|credential|psk|community|authorization|cookie|pin.?code|magic|claim.?code|auth.?key|x_ssh", re.I)
@@ -26,7 +29,43 @@ def redact(value):
         return {k: "[REDACTED]" if SENSITIVE.search(k) else redact(v) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v) for v in value]
+    # Key material can sit inside a free-text field, such as a VPN configuration blob.
+    if isinstance(value, str) and "PRIVATE KEY-----" in value:
+        return "[REDACTED]"
     return value
+
+
+def structured(result):
+    """Structured content, unwrapping servers that return JSON as a string under "result".
+
+    Left as a string, key-based redaction and pointer checks could not see inside it.
+    """
+    content = result.structuredContent
+    if isinstance(content, dict) and list(content) == ["result"] and isinstance(content["result"], str):
+        try:
+            parsed = json.loads(content["result"])
+        except ValueError:
+            return content
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list):
+            return {"result": parsed}
+    return content
+
+
+def select(data, selectors, arguments):
+    """Pick the one item of a list reply that belongs to the object being changed."""
+    if not selectors:
+        return data
+    items = data.get("result") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise ValueError("read did not return a list")
+    wanted = {field: canonical(resolve(arguments, path)).lower() for field, path in selectors.items()}
+    found = [item for item in items if isinstance(item, dict)
+             and all(field in item and canonical(item[field]).lower() == value for field, value in wanted.items())]
+    if len(found) != 1:
+        raise ValueError("object not found exactly once")
+    return found[0]
 
 
 def sanitize(result: types.CallToolResult, rule: Rule) -> types.CallToolResult:
@@ -35,7 +74,7 @@ def sanitize(result: types.CallToolResult, rule: Rule) -> types.CallToolResult:
             return failure(upstream_error(result))
         return failure("Upstream reported failure; inspect private backend logs.")
     if result.structuredContent is not None:
-        data = redact(project(result.structuredContent, rule.output_paths))
+        data = redact(project(structured(result), rule.output_paths))
         payload = json.dumps(data)
         if len(payload.encode()) > rule.output_max_bytes:
             return failure("Upstream result exceeded output policy.")
@@ -60,9 +99,7 @@ def sanitize(result: types.CallToolResult, rule: Rule) -> types.CallToolResult:
 
 def result_data(result):
     if result.structuredContent is not None:
-        data = result.structuredContent
-        # FastMCP may wrap list/scalar under result. Keep the original contract.
-        return data
+        return structured(result)
     if len(result.content)==1 and isinstance(result.content[0],types.TextContent):
         try:
             return json.loads(result.content[0].text)
@@ -94,6 +131,46 @@ def upstream_error(result):
     if not text or SENSITIVE.search(text):
         return "Upstream reported failure; inspect private backend logs."
     return "Upstream reported failure: " + TOKENISH.sub("[REDACTED]", " ".join(text.split()))[:400]
+
+
+def lookup_path(data, path):
+    try:
+        return True, resolve(data, path)
+    except ValueError:
+        return False, None
+
+
+def put_path(data, path, value):
+    parts = pointer_parts(path)
+    for part in parts[:-1]:
+        data = data[part]
+    data[parts[-1]] = value
+
+
+def describe_changes(rule, merged, observed):
+    """Before and after values for the fields this write sets and the provider can read back."""
+    changes = []
+    for out_path, in_path in rule.readback_expect.items():
+        sets, wanted = lookup_path(merged, in_path)
+        if not sets:
+            continue
+        known, before = lookup_path(observed, out_path) if observed is not None else (False, None)
+        change = {"field": in_path, "after": redact(wanted)}
+        if known:
+            change["before"] = redact({pointer_parts(out_path)[-1]: before})[pointer_parts(out_path)[-1]]
+        changes.append(change)
+    return changes
+
+
+def undo_recipe(name, rule, args, changes):
+    """The call that would restore the previous values, only when every changed field is known."""
+    restored = deepcopy(args)
+    for change in changes:
+        root = pointer_parts(change["field"])[0]
+        if root in rule.fixed_arguments or "before" not in change or "[REDACTED]" in canonical(change["before"]):
+            return None
+        put_path(restored, change["field"], change["before"])
+    return {"tool": name, "arguments": restored} if changes and restored != args else None
 
 
 def failure(message: str):
@@ -133,15 +210,29 @@ class Gateway:
         self.routes = {f"{b.namespace}__{name}": (b, name, rule)
                        for b in configuration.backends for name, rule in b.tools.items()}
 
-    def permitted(self, rule, scopes):
+    def denial(self, name, rule, scopes, subject=None):
+        """Why this caller cannot use a tool, or None when they can."""
         a = self.config.auth
         if a.read_scope not in scopes:
-            return False
+            return "missing_read_scope"
+        grants = a.grants.get(subject)
+        if grants is not None and not any(fnmatchcase(name, pattern) for pattern in grants):
+            return "not_granted"
         if rule.risk == "read":
-            return True
-        if not self.config.writes_enabled or a.write_scope not in scopes:
-            return False
-        return rule.risk == "write" or (self.config.destructive_enabled and a.destructive_scope in scopes)
+            return None
+        if not self.config.writes_enabled:
+            return "writes_disabled"
+        if a.write_scope not in scopes:
+            return "missing_write_scope"
+        if rule.risk == "destructive":
+            if not self.config.destructive_enabled:
+                return "destructive_disabled"
+            if a.destructive_scope not in scopes:
+                return "missing_destructive_scope"
+        return None
+
+    def permitted(self, name, rule, scopes, subject=None):
+        return self.denial(name, rule, scopes, subject) is None
 
     @staticmethod
     def schema(tool, rule):
@@ -173,10 +264,11 @@ class Gateway:
             return False
         return True
 
-    async def list_tools(self, scopes):
-        result = self.control_tools(scopes)
+    async def list_tools(self, scopes, subject=None):
+        result = self.control_tools(scopes, subject)
         for backend in self.config.backends:
-            allowed = {name: rule for name, rule in backend.tools.items() if self.permitted(rule, scopes)}
+            allowed = {name: rule for name, rule in backend.tools.items()
+                       if self.permitted(f"{backend.namespace}__{name}", rule, scopes, subject)}
             if not allowed:
                 continue
             try:
@@ -200,7 +292,7 @@ class Gateway:
                 LOG.warning("discovery_failed backend=%s", backend.namespace)
         return result
 
-    def control_tools(self, scopes):
+    def control_tools(self, scopes, subject=None):
         if self.config.auth.read_scope not in scopes:
             return []
         def spec(name, description, props, required, read):
@@ -213,8 +305,13 @@ class Gateway:
         result = [
             spec("connect__operation_status","Get your operation status",{"operation_id":string},["operation_id"],True),
             spec("connect__operations","List your last 50 operations",{},[],True),
+            spec("connect__capabilities","List every configured tool, whether you can use it now and why not",{},[],True),
         ]
-        if any(r.risk != "read" and r.confirmation == "plan" and self.permitted(r, scopes) for _,_,r in self.routes.values()):
+        if any(r.correlate and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
+            result.append(spec("connect__find","Find a device or client by MAC, name or IP across all providers, with sources and disagreements",
+                               {"query":{"type":"string","minLength":2,"maxLength":64}},["query"],True))
+        if any(r.risk != "read" and r.confirmation == "plan" and self.permitted(n, r, scopes, subject)
+               for n,(_,_,r) in self.routes.items()):
             result += [
                 spec("connect__write_catalog","List permitted plan-required write tools and their argument schemas",{},[],True),
                 spec("connect__plan","Validate and preview a write; no device changes",{"tool":string,"arguments":args},["tool","arguments"],False),
@@ -224,10 +321,59 @@ class Gateway:
             ]
         return result
 
-    async def write_catalog(self, scopes):
+    async def capabilities(self, scopes, subject):
+        """Configured tools with availability; asks each provider whether its contract still matches."""
+        rows = []
+        for backend in self.config.backends:
+            catalog = None
+            try:
+                async with asyncio.timeout(self.config.timeout_seconds):
+                    async with self.connector(backend, self.config.timeout_seconds) as session:
+                        catalog = {t.name: t for t in await all_tools(session)}
+            except Exception:
+                LOG.warning("discovery_failed backend=%s", backend.namespace)
+            for original, rule in backend.tools.items():
+                name = f"{backend.namespace}__{original}"
+                reason = self.denial(name, rule, scopes, subject)
+                if reason == "not_granted":
+                    continue  # do not describe tools this subject was never given
+                if reason is None:
+                    tool = None if catalog is None else catalog.get(rule.upstream_tool or original)
+                    if catalog is None:
+                        reason = "provider_unreachable"
+                    elif tool is None:
+                        reason = "not_advertised"
+                    elif not self.check_annotation(tool, rule):
+                        reason = "contract_changed_since_review"
+                row = {"tool": name, "risk": rule.risk, "available": reason is None}
+                if reason:
+                    row["reason"] = reason
+                elif rule.risk != "read":
+                    row["confirmation"] = rule.confirmation
+                    row["reversible_fields"] = sorted(rule.readback_expect.values())
+                rows.append(row)
+        return {"tools": rows}
+
+    async def find(self, query, scopes, subject):
+        found, sources, unavailable = [], [], []
+        for name, (_, _, rule) in self.routes.items():
+            if not rule.correlate or not self.permitted(name, rule, scopes, subject):
+                continue
+            result = await self.execute(name, {}, scopes, subject)
+            data = None if result.isError else result_data(result)
+            if data is None:
+                unavailable.append(name)
+                continue
+            sources.append(name)
+            found += [{"source": name, **record} for record in correlate.records(data) if correlate.matches(record, query)]
+        return {"query": query, "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "matches": found[:50], "truncated": len(found) > 50, "conflicts": correlate.conflicts(found),
+                "sources_read": sources, "sources_unavailable": unavailable}
+
+    async def write_catalog(self, scopes, subject=None):
         catalog = []
         for name, (backend, original, rule) in self.routes.items():
-            if rule.risk == "read" or rule.confirmation != "plan" or not self.permitted(rule, scopes):
+            if rule.risk == "read" or rule.confirmation != "plan" or not self.permitted(name, rule, scopes, subject):
                 continue
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
@@ -256,32 +402,50 @@ class Gateway:
             jsonschema.validate(merged,rule.argument_schema)
         return merged
 
-    def binding(self, name, rule, args):
-        return self.ledger.binding({"name":name,"rule":rule.model_dump(mode="json"),"args":args})
+    def binding(self, name, rule, args, baseline=None):
+        value = {"name":name,"rule":rule.model_dump(mode="json"),"args":args}
+        if baseline is not None:
+            value["baseline"] = baseline
+        return self.ledger.binding(value)
 
     async def plan(self, name, args, scopes, subject):
         route = self.routes.get(name)
-        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(route[2],scopes):
+        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(name,route[2],scopes,subject):
             return failure("Write plan not permitted.")
         backend, original, rule = route
         try:
             async with asyncio.timeout(self.config.timeout_seconds):
                 async with self.connector(backend,self.config.timeout_seconds) as session:
                     merged = self.validate(await self.lookup(session,original,rule),rule,args)
-            op = self.ledger.create(subject,name,self.binding(name,rule,args),self.config.plan_ttl_seconds)
-            return {"operation_id":op,"tool":name,"expires_in_seconds":self.config.plan_ttl_seconds,
+                    changes = await self.current(session,backend,rule,merged)
+            op = self.ledger.create(subject,name,self.binding(name,rule,args,changes),self.config.plan_ttl_seconds)
+            plan = {"operation_id":op,"tool":name,"expires_in_seconds":self.config.plan_ttl_seconds,
                     "arguments":redact(merged),"risk":rule.risk,"status":"planned"}
+            if changes is not None:
+                plan["changes"] = changes
+            return plan
         except Exception as error:
             return failure("Plan rejected: schema, scope or target validation failed." + explain(error))
 
     async def apply(self, op, name, args, scopes, subject, background=False):
         route = self.routes.get(name)
-        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(route[2],scopes):
+        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(name,route[2],scopes,subject):
             return failure("Write not permitted.")
         if background and len(self.tasks) >= self.config.max_background_operations:
             return failure("Background capacity exhausted; the plan was not consumed.")
-        if not self.ledger.claim(op,subject,name,self.binding(name,route[2],args)):
-            return failure("Plan expired, already used, differs from reviewed arguments, or belongs to another actor.")
+        backend, original, rule = route
+        baseline = None
+        if rule.readback_expect:
+            # The plan is bound to what the device showed then; a later change voids it.
+            try:
+                async with asyncio.timeout(self.config.timeout_seconds):
+                    async with self.connector(backend,self.config.timeout_seconds) as session:
+                        merged = self.validate(await self.lookup(session,original,rule),rule,args)
+                        baseline = await self.current(session,backend,rule,merged)
+            except Exception:
+                return failure("Could not read current state; the plan was not consumed.")
+        if not self.ledger.claim(op,subject,name,self.binding(name,rule,args,baseline)):
+            return failure("Plan expired, already used, differs from reviewed arguments, belongs to another actor, or the device changed since it was planned.")
         if background:
             task = asyncio.create_task(self.execute(name,args,scopes,subject,op),name="connect-operation")
             self.tasks.add(task)
@@ -293,7 +457,7 @@ class Gateway:
         if not subject or self.config.auth.read_scope not in scopes:
             return failure("Authentication required.")
         if name.startswith("connect__"):
-            allowed = {t.name:t for t in self.control_tools(scopes)}
+            allowed = {t.name:t for t in self.control_tools(scopes, subject)}
             try:
                 jsonschema.validate(args,allowed[name].inputSchema)
                 if name == "connect__operation_status":
@@ -301,7 +465,11 @@ class Gateway:
                 if name == "connect__operations":
                     return {"operations":self.ledger.list(subject)}
                 if name == "connect__write_catalog":
-                    return await self.write_catalog(scopes)
+                    return await self.write_catalog(scopes, subject)
+                if name == "connect__find":
+                    return await self.find(args["query"],scopes,subject)
+                if name == "connect__capabilities":
+                    return await self.capabilities(scopes, subject)
                 if name == "connect__plan":
                     return await self.plan(args["tool"],args["arguments"],scopes,subject)
                 if name == "connect__apply":
@@ -309,7 +477,7 @@ class Gateway:
             except Exception:
                 return failure("Control operation rejected.")
         route = self.routes.get(name)
-        if not route or not self.permitted(route[2], scopes):
+        if not route or not self.permitted(name, route[2], scopes, subject):
             LOG.warning("denied tool=%s", name if route else "unlisted")
             return failure("Tool not permitted.")
         rule = route[2]
@@ -326,11 +494,12 @@ class Gateway:
     async def execute(self,name,args,scopes,subject,op=None):
         backend, original, rule = self.routes[name]
         sent = False
+        changes = None
         state, note = "failed", "Validation rejected before dispatch"
         result = failure(note)
         LOG.info("started tool=%s risk=%s actor=%s operation=%s",name,rule.risk,self.ledger.actor(subject)[:16],op)
         try:
-            if not self.permitted(rule,scopes):
+            if not self.permitted(name,rule,scopes,subject):
                 raise ValueError("permission revoked")
             async with asyncio.timeout(self.config.timeout_seconds):
                 async with self.connector(backend,self.config.timeout_seconds) as session:
@@ -346,6 +515,8 @@ class Gateway:
                         if rule.preview_token_path:
                             merged[rule.preview_token_argument] = resolve(data,rule.preview_token_path)
                             jsonschema.validate(merged,tool.inputSchema)
+                    if op:
+                        changes = await self.current(session,backend,rule,merged)
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
@@ -377,19 +548,42 @@ class Gateway:
             LOG.info("completed tool=%s state=%s operation=%s",name,state,op)
         if op:
             status = {"operation_id":op,"status":state,"note":note}
+            if changes and sent:
+                status["changes"] = changes
+                undo = undo_recipe(name,rule,args,changes)
+                if undo:
+                    status["undo"] = undo
             return types.CallToolResult(isError=state!="succeeded",
                  content=[types.TextContent(type="text",text=json.dumps(status))]+result.content,
                  structuredContent={"operation":status,"result":result.structuredContent})
         return result
 
-    async def readback(self,session,backend,rule,merged):
+    async def read_state(self,session,backend,rule,merged):
         r = backend.tools[rule.readback_tool]
+        tool = await self.lookup(session,rule.readback_tool,r)
+        args = {**rule.readback_arguments,**{key:resolve(merged,path) for key,path in rule.readback_arguments_from.items()}}
+        return r, await session.call_tool(tool.name,self.validate(tool,r,args))
+
+    async def current(self,session,backend,rule,merged):
+        """Changes relative to live state, or None when this rule has nothing to read back."""
+        if not rule.readback_expect:
+            return None
         try:
-            tool = await self.lookup(session,rule.readback_tool,r)
-            args = {**rule.readback_arguments,**{key:resolve(merged,path) for key,path in rule.readback_arguments_from.items()}}
-            actual = await session.call_tool(tool.name,self.validate(tool,r,args))
+            _, actual = await self.read_state(session,backend,rule,merged)
+            observed = None if actual.isError else select(result_data(actual),rule.readback_select,merged)
+        except Exception:
+            observed = None
+        return describe_changes(rule,merged,observed)
+
+    async def readback(self,session,backend,rule,merged):
+        try:
+            r, actual = await self.read_state(session,backend,rule,merged)
             if actual.isError:
                 return None
+            if rule.readback_select:
+                item = select(result_data(actual),rule.readback_select,merged)
+                actual = types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(item))],
+                                              structuredContent=item)
             compared = False
             for out_path,in_path in rule.readback_expect.items():
                 try:

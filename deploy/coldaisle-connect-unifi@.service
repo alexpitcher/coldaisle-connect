@@ -1,0 +1,31 @@
+[Unit]
+Description=UniFi Network MCP backend for console %i (loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=connect-unifi
+Group=connect-unifi
+StateDirectory=coldaisle-connect-unifi/%i
+WorkingDirectory=/var/lib/coldaisle-connect-unifi/%i
+Environment=HOME=/var/lib/coldaisle-connect-unifi/%i
+# Root-owned, mode 0600: console address, certificate fingerprint, local account, port.
+EnvironmentFile=/etc/coldaisle-connect/unifi-%i.env
+ExecStart=/opt/coldaisle-connect/unifi/bin/unifi-network-mcp
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

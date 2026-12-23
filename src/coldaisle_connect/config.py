@@ -1,0 +1,173 @@
+"""Strict, operator-owned configuration; no credentials in configuration files."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Rule(Strict):
+    risk: Literal["read", "write", "destructive"]
+    description: str = Field(min_length=1, max_length=500)
+    upstream_tool: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    fixed_arguments: dict[str, object] = Field(default_factory=dict)
+    allowed_arguments: dict[str, list[object]] = Field(default_factory=dict)
+    allow_plain_text: bool = False
+    schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    confirmation: Literal["plan", "direct"] = "plan"
+    nested_allowlist: dict[str, list[object]] = Field(default_factory=dict)
+    argument_schema: dict[str, object] | None = None
+    success_expect: dict[str, object] = Field(default_factory=dict)
+    preview_arguments: dict[str, object] = Field(default_factory=dict)
+    preview_expect: dict[str, object] = Field(default_factory=dict)
+    preview_token_path: str | None = None
+    preview_token_argument: str | None = None
+    output_paths: list[str] = Field(default_factory=list)
+    output_max_bytes: int = Field(default=128_000, ge=128, le=1_000_000)
+    readback_tool: str | None = None
+    readback_arguments: dict[str, object] = Field(default_factory=dict)
+    readback_arguments_from: dict[str, str] = Field(default_factory=dict)
+    readback_expect: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_constraints(self):
+        if self.risk != "read" and not self.schema_sha256:
+            raise ValueError("mutating tools require a reviewed schema fingerprint")
+        if self.risk == "destructive" and self.confirmation != "plan":
+            raise ValueError("destructive operations require a plan")
+        from .policy import pointer_parts, local_schema
+        if self.argument_schema is not None:
+            local_schema(self.argument_schema)
+        if bool(self.preview_token_path) != bool(self.preview_token_argument):
+            raise ValueError("preview token requires both pointer and argument name")
+        if self.preview_token_path:
+            pointer_parts(self.preview_token_path)
+        if (self.preview_expect or self.preview_token_path) and not self.preview_arguments:
+            raise ValueError("preview checks require explicit preview overrides")
+        if self.preview_arguments and (self.risk == "read" or not self.preview_arguments.keys() <= self.fixed_arguments.keys()):
+            raise ValueError("preview overrides must be operator-fixed mutation arguments")
+        if self.preview_token_argument and self.preview_token_argument not in self.fixed_arguments:
+            raise ValueError("preview token argument must be operator controlled")
+        for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.success_expect, *self.preview_expect]:
+            pointer_parts(path)
+        if self.readback_arguments.keys() & self.readback_arguments_from.keys():
+            raise ValueError("readback argument sources overlap")
+        if not self.readback_tool and (self.readback_arguments or self.readback_arguments_from or self.readback_expect):
+            raise ValueError("readback mappings require a readback tool")
+        if any(not values for values in [*self.allowed_arguments.values(), *self.nested_allowlist.values()]):
+            raise ValueError("argument allowlists may not be empty")
+        if self.fixed_arguments.keys() & self.allowed_arguments.keys():
+            raise ValueError("fixed and allowed arguments must be disjoint")
+        return self
+
+
+class Backend(Strict):
+    namespace: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
+    url: str
+    bearer_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
+    headers: dict[str, str] = Field(default_factory=dict)
+    tools: dict[str, Rule]
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value):
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("use a fixed HTTP(S) MCP endpoint without credentials, query or fragment")
+        if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
+            raise ValueError("non-loopback backends require HTTPS")
+        return value
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        import re
+        for name, content in value.items():
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", name) or re.search(r"authorization|cookie|token|secret|key|^host$", name, re.I):
+                raise ValueError("static headers must be non-secret; use bearer_token_env for credentials")
+            if len(content) > 256 or "\r" in content or "\n" in content:
+                raise ValueError("invalid header value")
+        return value
+
+    @field_validator("tools")
+    @classmethod
+    def validate_tools(cls, value):
+        import re
+        if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name) for name in value):
+            raise ValueError("invalid upstream tool name")
+        return value
+
+    def token(self):
+        if self.bearer_token_env is None:
+            return None
+        value = os.environ.get(self.bearer_token_env)
+        if not value:
+            raise RuntimeError("configured backend credential is missing")
+        return value
+
+
+class Auth(Strict):
+    issuer: str
+    jwks_url: str
+    audience: str
+    resource_url: str
+    subjects: list[str] = Field(min_length=1)
+    read_scope: str = "connect.read"
+    write_scope: str = "connect.write"
+    destructive_scope: str = "connect.destructive"
+
+    @field_validator("issuer", "jwks_url", "resource_url")
+    @classmethod
+    def https_only(cls, value):
+        p = urlsplit(value)
+        if p.scheme != "https" or not p.hostname or p.username or p.password or p.query or p.fragment:
+            raise ValueError("auth endpoints must be HTTPS URLs without credentials")
+        return value
+
+    @model_validator(mode="after")
+    def check_scopes(self):
+        scopes = {self.read_scope, self.write_scope, self.destructive_scope}
+        if len(scopes) != 3 or any(not s or " " in s for s in scopes):
+            raise ValueError("three distinct scopes are required")
+        return self
+
+
+class Config(Strict):
+    auth: Auth
+    backends: list[Backend]
+    writes_enabled: bool = False
+    destructive_enabled: bool = False
+    timeout_seconds: int = Field(default=30, ge=1, le=90)
+    ledger_path: str = "operations.local.db"
+    plan_ttl_seconds: int = Field(default=300, ge=10, le=3600)
+    max_background_operations: int = Field(default=4, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def check_names(self):
+        if len({b.namespace for b in self.backends}) != len(self.backends):
+            raise ValueError("duplicate backend namespace")
+        if self.destructive_enabled and not self.writes_enabled:
+            raise ValueError("destructive operations require writes_enabled")
+        names = [f"{b.namespace}__{n}" for b in self.backends for n in b.tools]
+        if len(set(names)) != len(names) or any(len(n) > 128 for n in names):
+            raise ValueError("ambiguous or overlong public tool name")
+        if "connect" in {b.namespace for b in self.backends}:
+            raise ValueError("connect is a reserved namespace")
+        for b in self.backends:
+            for rule in b.tools.values():
+                if rule.readback_tool is not None:
+                    target = b.tools.get(rule.readback_tool)
+                    if not target or target.risk != "read":
+                        raise ValueError("readback_tool must reference a configured read tool on the same backend")
+        return self
+
+
+def load(path: str) -> Config:
+    return Config.model_validate_json(Path(path).read_text())

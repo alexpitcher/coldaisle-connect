@@ -1,0 +1,24 @@
+{
+  "auth": {
+    "issuer": "https://identity.example.invalid/application/o/connect/",
+    "jwks_url": "https://identity.example.invalid/application/o/connect/jwks/",
+    "audience": "https://mcp.example.invalid/mcp",
+    "resource_url": "https://mcp.example.invalid/mcp",
+    "subjects": ["replace-with-authorized-subject"]
+  },
+  "writes_enabled": false,
+  "destructive_enabled": false,
+  "timeout_seconds": 30,
+  "backends": [
+    {
+      "namespace": "mist",
+      "url": "http://127.0.0.1:8000/mcp",
+      "tools": {}
+    },
+    {
+      "namespace": "unifi",
+      "url": "http://127.0.0.1:8001/mcp",
+      "tools": {}
+    }
+  ]
+}

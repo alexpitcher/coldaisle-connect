@@ -1,0 +1,29 @@
+[Unit]
+Description=OpenAI Secure MCP Tunnel client for ColdAisle Connect
+After=network-online.target coldaisle-connect.service
+Wants=network-online.target
+# Stays inactive until the operator supplies a tunnel ID and runtime key.
+ConditionPathExists=/etc/coldaisle-connect/tunnel.env
+
+[Service]
+Type=simple
+User=connect-tunnel
+Group=connect-tunnel
+EnvironmentFile=/etc/coldaisle-connect/tunnel.env
+ExecStart=/opt/coldaisle-connect/tunnel/tunnel-client run
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

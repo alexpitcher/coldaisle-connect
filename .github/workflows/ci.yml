@@ -1,0 +1,90 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install build coverage
+      - run: python -m build
+      - run: python -m pip install dist/*.whl
+      - run: python -m pip check
+      - run: coverage run --source=coldaisle_connect -m unittest discover -s tests -v
+      - run: coverage report
+      - run: coldaisle-connect --help && coldaisle-operator --help
+      - run: python -c "from coldaisle_connect.config import load; load('examples/config.example.json')"
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t connect-ci .
+      - run: |
+          docker run --name connect-ci --network host -d connect-ci
+          trap 'docker logs connect-ci; docker rm -f connect-ci' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+              --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+              http://127.0.0.1:8765/mcp > /tmp/connect-init.json; then break; fi
+            sleep 1
+          done
+          python -c "import json; assert 'result' in json.load(open('/tmp/connect-init.json'))"
+          curl -fsS -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -H 'MCP-Protocol-Version: 2025-06-18' \
+            --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping","arguments":{}}}' \
+            http://127.0.0.1:8765/mcp | python -c "import json,sys; assert json.load(sys.stdin)['result']['structuredContent']['status']=='ok'"
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . pip-audit
+      - run: pip-audit
+  provider-contract:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [mist, unifi]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install . uv
+      - name: Install Mist provider from its pinned commit and lockfile
+        if: matrix.provider == 'mist'
+        run: |
+          git clone --quiet https://github.com/tmunzer/mistmcp /tmp/mistmcp
+          git -C /tmp/mistmcp checkout --quiet 343a9b4
+          cd /tmp/mistmcp && UV_PROJECT_ENVIRONMENT=/tmp/provider uv sync --quiet --frozen --no-dev --no-editable -p 3.13
+          python "$GITHUB_WORKSPACE/scripts/provider_contract.py" mist /tmp/provider/bin/mistmcp
+      - name: Install UniFi provider
+        if: matrix.provider == 'unifi'
+        run: |
+          python -m venv /tmp/provider
+          /tmp/provider/bin/python -m pip install --quiet 'unifi-network-mcp==0.62.0'
+          /tmp/provider/bin/python -m pip check
+          python scripts/provider_contract.py unifi /tmp/provider/bin/unifi-network-mcp
+  units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: systemd-analyze verify --man=no deploy/*.service 2>&1 | tee /tmp/verify.log; ! grep -E 'Unknown|Invalid|Failed to parse' /tmp/verify.log

@@ -1,0 +1,27 @@
+[Unit]
+Description=Mist MCP backend (loopback only) for ColdAisle Connect
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=connect-mist
+Group=connect-mist
+# No credential here: Connect sends the Mist token with each request.
+Environment=MISTMCP_ENABLE_WRITE_TOOLS=true MISTMCP_DISABLE_ELICITATION=true HOME=/tmp
+ExecStart=/opt/coldaisle-connect/mistmcp/bin/mistmcp -t http --host 127.0.0.1 --port 8000
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

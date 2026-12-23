@@ -111,7 +111,7 @@ Install it only from the reviewed commit; the `mcp-unifi` package on PyPI is a d
 pip install 'mcp-unifi @ git+https://github.com/pete-builds/mcp-unifi@946be725ab4335934bdea3de8dab36c1114fefb3'
 ```
 
-Run it with `STUB_MODE=false` (by default it answers from a built-in simulator and changes nothing real), `UNIFI_VERIFY_SSL=true` with `UNIFI_PINNED_CERT` from `mcp-unifi-pin-cert`, and bound to loopback.
+Run it with `STUB_MODE=false` (by default it answers from a built-in simulator and changes nothing real), `UNIFI_VERIFY_SSL=true` with `UNIFI_PINNED_CERT` from `mcp-unifi-pin-cert`, and `MCP_TRANSPORT=streamable-http MCP_HOST=127.0.0.1`. Set `MCP_HOST`: it listens on **all interfaces** by default, and without its own authentication anyone who can reach the port has full control of the controller.
 
 ## Checks after install or upgrade
 

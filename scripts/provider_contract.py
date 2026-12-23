@@ -25,7 +25,7 @@ def command(provider, executable):
         env |= {"MISTMCP_ENABLE_WRITE_TOOLS": "true", "MISTMCP_DISABLE_ELICITATION": "true"}
         return [executable, "-t", "http", "--host", "127.0.0.1", "--port", str(PORT)], env
     if provider == "unifi-key":
-        env |= {"MCP_TRANSPORT": "streamable-http", "MCP_PORT": str(PORT), "STUB_MODE": "true",
+        env |= {"MCP_TRANSPORT": "streamable-http", "MCP_HOST": "127.0.0.1", "MCP_PORT": str(PORT), "STUB_MODE": "true",
                 "MCP_UNIFI_AUTH_REQUIRED": "false"}
         return [executable], env
     env |= {"UNIFI_NETWORK_HOST": "127.0.0.1", "UNIFI_NETWORK_PORT": "9", "UNIFI_NETWORK_API_KEY": "placeholder",

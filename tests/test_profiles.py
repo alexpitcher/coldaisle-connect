@@ -89,6 +89,14 @@ def _catalog(*names):
 class OperationCoverageTests(unittest.TestCase):
     MAC = "02:00:00:00:00:01"
 
+    def test_firmware_upgrade_needs_a_plan_and_an_approved_device(self):
+        catalog = _catalog("unifi_upgrade_device")
+        self.assertEqual(propose("unifi", catalog)["tools"], {})
+        rule = propose("unifi", catalog, target=self.MAC)["tools"]["upgrade_device"]
+        self.assertEqual((rule["risk"], rule["confirmation"]), ("destructive", "plan"))
+        self.assertEqual(rule["fixed_arguments"]["mac_address"], self.MAC)
+        Rule.model_validate(rule)
+
     def test_network_and_client_writes_require_approved_ids(self):
         catalog = _catalog("unifi_toggle_wlan", "unifi_block_client", "unifi_reboot_device")
         self.assertEqual(propose("unifi", catalog)["tools"], {})

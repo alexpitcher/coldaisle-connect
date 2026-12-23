@@ -49,6 +49,28 @@ class QueueTests(Base):
         self.assertEqual(self.device.writes, [])
 
 
+    async def test_a_restart_that_times_out_is_checked_by_reading_not_resent(self):
+        """A reboot or upgrade can take effect although the reply never arrives."""
+        self.build()
+        original = self.device.call_tool
+
+        async def applied_then_silent(name, args):
+            reply = await original(name, args)
+            if name == "rename":
+                await asyncio.sleep(1)
+            return reply
+
+        self.device.call_tool = applied_then_silent
+        self.gateway.config.timeout_seconds = 0.1
+        args = {"device": "ap", "label": "upgraded"}
+        first = (await self.call("lab__rename", args)).structuredContent["operation"]
+        self.assertEqual(first["status"], "unknown")
+        again = await self.call("lab__rename", args)
+        self.assertTrue(again.isError)
+        self.assertEqual(len(self.device.writes), 1)
+        self.assertIn("upgraded", (await self.call("lab__show", {"device": "ap"})).content[0].text)
+
+
 class ScheduleTests(Base):
     async def test_a_scheduled_write_runs_once_when_due(self):
         self.build()

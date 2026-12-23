@@ -12,6 +12,7 @@ import ssl
 import time
 
 from .base import Api, catalogue, client, scrub, serve, spec
+from ..refused import Refused
 
 STALE_SECONDS = 36 * 3600
 # The only calls this provider can make.
@@ -119,7 +120,7 @@ class Storage:
                         out.append({"kind": kind, "share": label, "enabled": share.get("enabled"),
                                     "read_only": share.get("ro")})
             return out
-        raise ValueError("unknown tool")
+        raise Refused("unknown tool")
 
 
 def from_environment(env):

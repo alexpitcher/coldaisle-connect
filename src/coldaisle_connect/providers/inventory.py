@@ -12,6 +12,7 @@ import ipaddress
 import os
 
 from .base import Api, client, serve, spec
+from ..refused import Refused
 
 OWNER = "managed-by:connect"
 HOST = {"type": "string", "pattern": r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"}
@@ -76,7 +77,7 @@ class Inventory:
 
     def inside(self, name, zone):
         if zone not in self.zones or not (name == zone or name.endswith("." + zone)):
-            raise ValueError("that name is outside the permitted zones")
+            raise Refused("that name is outside the permitted zones")
 
     async def reconcile(self, zone):
         records = [r for r in await self.records(zone) if r["type"] in {"A", "AAAA"} and r["enabled"]]
@@ -105,14 +106,14 @@ class Inventory:
     async def allocate(self, args):
         name, prefix = args["name"].lower(), ipaddress.ip_network(args["prefix"])
         if prefix not in self.prefixes:
-            raise ValueError("that prefix is not permitted")
+            raise Refused("that prefix is not permitted")
         held = [a["address"] for a in await self.addresses()
                 if a["dns_name"] == name and ipaddress.ip_address(a["address"]) in prefix]
         if held:
             return {"name": name, "address": held[0], "applied": False, "note": "This name already has an address here"}
         found = (await self.netbox.get("/api/ipam/prefixes/", prefix=str(prefix)))["results"]
         if len(found) != 1:
-            raise ValueError("NetBox does not hold exactly one prefix of that kind")
+            raise Refused("NetBox does not hold exactly one prefix of that kind")
         path = f"/api/ipam/prefixes/{found[0]['id']}/available-ips/"
         if not args.get("apply", False):
             free = await self.netbox.get(path, limit=1)
@@ -126,11 +127,11 @@ class Inventory:
         name, zone, address = args["name"], args["zone"], ipaddress.ip_address(args["address"])
         self.inside(name, zone)
         if not any(address in prefix for prefix in self.prefixes):
-            raise ValueError("that address is outside the permitted prefixes")
+            raise Refused("that address is outside the permitted prefixes")
         kind = "A" if address.version == 4 else "AAAA"
         here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {kind, "CNAME"}]
         if any(not r["owned"] for r in here):
-            raise ValueError("a record of that name exists that this server did not create; it is left alone")
+            raise Refused("a record of that name exists that this server did not create; it is left alone")
         taken = [a for a in await self.addresses() if a["address"] == str(address) and a["dns_name"] not in {"", name}]
         plan = {"name": name, "type": kind, "before": here[0]["value"] if here else None, "after": str(address),
                 "warnings": [f"NetBox gives this address to {a['dns_name']}" for a in taken]}
@@ -151,7 +152,7 @@ class Inventory:
         self.inside(name, zone)
         here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {"A", "AAAA"}]
         if not here or any(not r["owned"] for r in here):
-            raise ValueError("only records this server created can be retired or restored")
+            raise Refused("only records this server created can be retired or restored")
         plan = {"name": name, "before": [r["enabled"] for r in here], "after": enabled}
         if not args.get("apply", False):
             return {**plan, "applied": False}
@@ -169,11 +170,11 @@ class Inventory:
             return {"dns": records[:100], "netbox": addresses[:100]}
         if name == "reconcile":
             if args["zone"] not in self.zones:
-                raise ValueError("zone not permitted")
+                raise Refused("zone not permitted")
             return await self.reconcile(args["zone"])
         if name == "dependencies":
             if args["zone"] not in self.zones:
-                raise ValueError("zone not permitted")
+                raise Refused("zone not permitted")
             records, targets, found = await self.records(args["zone"]), {args["target"].lower().strip(".")}, []
             while True:
                 more = [r for r in records if r["value"] in targets and r not in found]
@@ -187,7 +188,7 @@ class Inventory:
             return await self.publish(args)
         if name == "set_record_state":
             return await self.set_state(args)
-        raise ValueError("unknown tool")
+        raise Refused("unknown tool")
 
 
 if __name__ == "__main__":

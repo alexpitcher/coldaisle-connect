@@ -12,6 +12,7 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 
 from .base import NAME, Api, catalogue, client, serve, spec
+from ..refused import Refused
 
 MAX_KEY_SECONDS = 7 * 86400
 
@@ -81,18 +82,18 @@ class Vpn:
             device = next((d for d in await self.list_devices()
                            if args["device"] in (d.get("nodeId"), d.get("id"), d.get("hostname"))), None)
             if not device or not self.may_revoke(device):
-                raise ValueError("that device is not listed as removable")
+                raise Refused("that device is not listed as removable")
             await self.api.request("DELETE", f"/api/v2/device/{device.get('nodeId') or device['id']}", raw=True)
             gone = all(d.get("hostname") != device.get("hostname") for d in await self.list_devices())
             return {"device": device.get("hostname"), "removed": gone}
         if name == "revoke_enrolment":
             if not await self.enrolment(args["id"]):
-                raise ValueError("that is not a device enrolment key")
+                raise Refused("that is not a device enrolment key")
             await self.api.request("DELETE", f"{keys}/{args['id']}", raw=True)
             return {"id": args["id"], "cancelled": True}
         if name == "create_enrolment":
             if args["tag"] not in self.tags:
-                raise ValueError("that tag is not permitted")
+                raise Refused("that tag is not permitted")
             seconds = args.get("expires_in_seconds", 3600)
             made = await self.api.request("POST", keys, json={
                 "capabilities": {"devices": {"create": {"reusable": False, "ephemeral": False, "preauthorized": True,
@@ -108,7 +109,7 @@ class Vpn:
                 raise RuntimeError("the key could not be delivered to the host, so it was cancelled") from None
             return {"id": made["id"], "delivered_to": path, "expires": made.get("expires"), "tag": args["tag"],
                     "note": "Collect the file on the host and delete it. The key is not shown here."}
-        raise ValueError("unknown tool")
+        raise Refused("unknown tool")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
 from starlette.routing import Route
+from .refused import Refused
 
 TEXT = {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,63}$"}
 VMID = {"type": "integer", "minimum": 100, "maximum": 999999999}
@@ -125,7 +126,7 @@ class Proxmox:
         for item in await self.get("/cluster/resources", type="vm"):
             if item.get("vmid") == vmid:
                 return f"/nodes/{item['node']}/{item['type']}/{vmid}", item
-        raise ValueError(f"no guest has VMID {vmid}")
+        raise Refused(f"no guest has VMID {vmid}")
 
     async def run(self, name, args):
         node = f"/nodes/{args.get('node')}"
@@ -160,9 +161,9 @@ class Proxmox:
         if name == "restore_backup":
             vmid, volid = args["vmid"], args["volid"]
             if not self.restore_range or vmid not in self.restore_range:
-                raise ValueError("restores go only into the rehearsal number range")
+                raise Refused("restores go only into the rehearsal number range")
             if any(g.get("vmid") == vmid for g in await self.get("/cluster/resources", type="vm")):
-                raise ValueError("that number is in use; nothing is overwritten")
+                raise Refused("that number is in use; nothing is overwritten")
             container = "/ct/" in volid or "vzdump-lxc-" in volid
             data = {"vmid": vmid, "storage": args["storage"], "start": 0, "unique": 1}
             data.update({"ostemplate": volid, "restore": 1} if container else {"archive": volid})
@@ -172,13 +173,13 @@ class Proxmox:
 
         path, item = await self.guest(args["vmid"])
         if name in {"start_guest", "interrupt_guest", "create_snapshot"} and args["vmid"] in self.protected:
-            raise ValueError("that guest is protected and is not changed from here")
+            raise Refused("that guest is protected and is not changed from here")
         if name == "start_guest" and self.restore_range and args["vmid"] in self.restore_range:
             if await self.linked(path):
-                raise ValueError("a restored guest must have its network unplugged before it starts")
+                raise Refused("a restored guest must have its network unplugged before it starts")
         if name == "isolate_restore":
             if args["vmid"] not in (self.restore_range or ()):
-                raise ValueError("only restored rehearsal guests are changed")
+                raise Refused("only restored rehearsal guests are changed")
             plugged = await self.linked(path)
             if plugged:
                 await self.request("PUT", path + "/config", data={k: v + ",link_down=1" for k, v in plugged.items()})
@@ -198,11 +199,11 @@ class Proxmox:
             return await self.get(path + "/snapshot")
         if name == "guest_agent":
             if item["type"] != "qemu":
-                raise ValueError("only virtual machines have a guest agent")
+                raise Refused("only virtual machines have a guest agent")
             return await self.get(f"{path}/agent/{args['query']}")
         if name == "container_interfaces":
             if item["type"] != "lxc":
-                raise ValueError("not a container; use guest_agent with network-get-interfaces")
+                raise Refused("not a container; use guest_agent with network-get-interfaces")
             return await self.get(path + "/interfaces")
         if name == "create_snapshot":
             task = await self.request("POST", path + "/snapshot", data={
@@ -210,7 +211,7 @@ class Proxmox:
         elif name in {"start_guest", "interrupt_guest"}:
             task = await self.request("POST", f"{path}/status/{args['action']}")
         else:
-            raise ValueError("unknown tool")
+            raise Refused("unknown tool")
         return {"task": task, "node": item["node"], "guest": item.get("name"), "vmid": args["vmid"],
                 "note": "Accepted, not finished. Check task_status, then guest_status, before reporting success."}
 

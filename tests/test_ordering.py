@@ -5,6 +5,7 @@ import unittest
 from mcp import types
 
 from coldaisle_connect.gateway import empty_samples, names
+from coldaisle_connect.refused import Refused
 
 from test_change_safety import SCOPES, Base
 
@@ -69,6 +70,26 @@ class QueueTests(Base):
         self.assertTrue(again.isError)
         self.assertEqual(len(self.device.writes), 1)
         self.assertIn("upgraded", (await self.call("lab__show", {"device": "ap"})).content[0].text)
+
+
+    async def test_a_provider_refusal_does_not_block_the_next_attempt(self):
+        """A guard that fired before any change is a failure, not an unknown outcome."""
+        self.build()
+        original, refuse = self.device.call_tool, [True]
+
+        async def guarded(name, args):
+            if name == "rename" and refuse:
+                refuse.pop()
+                return types.CallToolResult(isError=True, content=[types.TextContent(
+                    type="text", text=str(Refused("the network is still plugged in")))])
+            return await original(name, args)
+
+        self.device.call_tool = guarded
+        args = {"device": "ap", "label": "after"}
+        first = await self.call("lab__rename", args)
+        self.assertEqual(first.structuredContent["operation"]["status"], "failed")
+        self.assertFalse((await self.call("lab__rename", args)).isError)
+        self.assertEqual(len(self.device.writes), 1)
 
 
 class ScheduleTests(Base):

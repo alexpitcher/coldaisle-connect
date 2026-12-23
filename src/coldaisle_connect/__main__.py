@@ -1,5 +1,6 @@
 """HTTP MCP service, using the official MCP SDK's transport and auth middleware."""
 import argparse
+import asyncio
 import logging
 from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
@@ -73,10 +74,13 @@ def make_app(config=None, connector=None, verifier=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        timer = asyncio.create_task(gateway.scheduler()) if gateway else None
         try:
             async with manager.run():
                 yield
         finally:
+            if timer:
+                timer.cancel()
             if gateway:
                 await gateway.shutdown()
 

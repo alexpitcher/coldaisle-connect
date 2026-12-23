@@ -78,6 +78,13 @@ runs its whole lifecycle through the gateway.
 5. Check it: `coldaisle-connect-operator doctor --config config.json`. Run it again before and after
    every upgrade; a changed contract is reported and the tool is refused until reviewed.
 
+## Ordering and test changes
+
+- `connect__apply` with `after` runs only if that earlier operation succeeded.
+- `connect__schedule` runs one write later, such as the undo of a test change or the removal of a
+  test resource. Writes that need a plan need the reviewed plan. `connect__scheduled` and
+  `connect__cancel_scheduled` list and cancel them.
+
 ## Operator CLI
 
 Use `coldaisle-operator inspect`, `profile`, and `doctor` for upstream contract discovery and review. The CLI also supports authenticated `list`, `call`, `plan`, `apply`, `status`, and `operations` using the same MCP interface as cloud clients. See the deployment guide for pinned candidate packages and example commands.

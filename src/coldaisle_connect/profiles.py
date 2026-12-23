@@ -131,8 +131,14 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans
 DISPATCHERS = re.compile(r"execute|batch|tool_index|load_tools|confirm_destructive_action")
 # Writes worth reading back even when any object may be targeted.
 OPEN_READBACK = {"update_wlan": ("list_wlans", "_id", "wlan_id", "/updates",
-                                 ("enabled", "hide_ssid", "name", "wlan_band")),
+                                 ("enabled", "hide_ssid", "name", "wlan_band", "security", "wpa_mode", "pmf_mode",
+                                  "fast_roaming_enabled", "bss_transition", "uapsd_enabled", "networkconf_id",
+                                  "ap_group_ids", "ap_group_mode")),
                  "rename_device": ("list_devices", "mac", "device_mac", "", ("name",))}
+
+
+CLIENT_NAME = {"readback_tool": "get_client_details", "readback_arguments_from": {"mac_address": "/mac_address"},
+               "readback_expect": {"/client/name": "/name"}}
 
 
 def _everything(provider, result, observed, org):
@@ -166,6 +172,8 @@ def _everything(provider, result, observed, org):
                             confirm_token_path="/token", confirm_token_argument="token")
         if fixed:
             rule["fixed_arguments"] = fixed
+        if provider == "unifi" and name == "rename_client" and "get_client_details" in result:
+            rule.update(CLIENT_NAME)
         if provider == "unifi-key" and name in OPEN_READBACK:
             tool, field, argument, root, fields = OPEN_READBACK[name]
             if tool in result:
@@ -187,7 +195,8 @@ def _mist(add, org, site, target, wlans=()):
     add("get_stats", "mist_get_stats", "read", where + "Live org or site statistics, including APs and clients", fixed_arguments=fixed)
     add("troubleshoot", "mist_troubleshoot", "read", where + "Marvis troubleshooting for a site or client", fixed_arguments=fixed)
     add("get_sle", "mist_get_sle", "read", "Service level experience for a site")
-    add("get_insight_metrics", "mist_get_insight_metrics", "read", "Insight metrics for a site, client or AP")
+    add("get_insight_metrics", "mist_get_insight_metrics", "read", "Insight metrics for a site, client or AP",
+        choices_tool="get_constants", choices_arguments={"object_type": "insight_metrics"}, choices_argument="/metric")
     add("get_site_rrm_info", "mist_get_site_rrm_info", "read", "RF channel planning, neighbours and events for a site")
     add("list_rogue_devices", "mist_list_rogue_devices", "read", "Neighbouring and rogue APs heard at a site")
     add("get_org_objects", "mist_get_configuration_objects", "read",
@@ -357,7 +366,8 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
                 ("block_client", "unifi_block_client", "Block an approved client from the network"),
                 ("unblock_client", "unifi_unblock_client", "Unblock an approved client"),
                 ("rename_client", "unifi_rename_client", "Set the friendly name of an approved client")):
-            add(name, upstream, "write", text, **confirm, **only, **preview)
+            add(name, upstream, "write", text, **confirm, **only, **preview,
+                **(CLIENT_NAME if name == "rename_client" else {}))
 
     if not target:
         return

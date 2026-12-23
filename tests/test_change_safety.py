@@ -138,6 +138,25 @@ class StringWrappedResultTests(unittest.TestCase):
             select({"result": rows["result"] * 2}, {"mac": "/device_mac"}, {"device_mac": "aa"})
 
 
+class ErrorDetailTests(unittest.TestCase):
+    def error(self, text, risk="write"):
+        rule = Rule(risk=risk, description="d", schema_sha256="0" * 64)
+        result = types.CallToolResult(isError=True, content=[types.TextContent(type="text", text=text)])
+        return sanitize(result, rule).content[0].text
+
+    def test_agents_get_the_full_provider_error_for_writes_too(self):
+        detail = "api.err.InvalidObject: port 22 of 01234567-89ab-cdef-0123-456789abcdef " + "x " * 600
+        self.assertIn(detail.strip(), self.error(detail))
+
+    def test_secret_values_are_removed_but_the_message_survives(self):
+        out = self.error("login failed password=hunter2 Authorization: Bearer abc.def, token is invalid "
+                         "key AbCdEfGh1234567890AbCdEfGh1234567890")
+        for secret in ("hunter2", "abc.def", "AbCdEfGh1234567890"):
+            self.assertNotIn(secret, out)
+        self.assertIn("login failed", out)
+        self.assertIn("token is invalid", out)
+
+
 class RedactionTests(unittest.TestCase):
     def test_private_keys_inside_text_are_removed(self):
         blob = {"configuration": "[Interface]\n-----BEGIN PRIVATE KEY-----\nabc"}

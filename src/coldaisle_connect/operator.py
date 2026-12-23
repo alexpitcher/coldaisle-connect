@@ -45,7 +45,7 @@ async def doctor(config):
             catalog = {t["name"]:t for t in await inspect_backend(backend)}
             issues = []
             for name,rule in backend.tools.items():
-                tool = catalog.get(name)
+                tool = catalog.get(rule.upstream_tool or name)
                 if tool is None:
                     issues.append({"tool":name,"issue":"missing"})
                 elif rule.schema_sha256 and tool["schema_sha256"] != rule.schema_sha256:
@@ -98,7 +98,8 @@ def main():
     profile = commands.add_parser("profile",help="Generate candidate policies from observed provider tools; does not enable them")
     profile.add_argument("--config",required=True); profile.add_argument("--backend",required=True)
     profile.add_argument("--provider",choices=["mist","unifi"],required=True)
-    profile.add_argument("--org"); profile.add_argument("--target")
+    profile.add_argument("--org"); profile.add_argument("--site"); profile.add_argument("--target")
+    profile.add_argument("--port",type=int,action="append",default=[],help="Approved spare switch port (repeatable)")
     d = commands.add_parser("doctor",help="Validate configuration and compare upstream tool contracts")
     d.add_argument("--config",required=True)
     for action in ("list","call","plan","apply","status","operations"):
@@ -117,7 +118,7 @@ def main():
             config = load(ns.config)
             backend = next(b for b in config.backends if b.namespace == ns.backend)
             observed = asyncio.run(inspect_backend(backend))
-            print_json(propose(ns.provider,observed,ns.org,ns.target) if ns.action=="profile" else observed)
+            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port) if ns.action=="profile" else observed)
             return 0
         if ns.action == "doctor":
             data = asyncio.run(doctor(load(ns.config)))

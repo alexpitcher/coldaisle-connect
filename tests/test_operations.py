@@ -162,3 +162,28 @@ class OperationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ledger.claim(op,"subject","tool","digest"))
         self.assertEqual(ledger.get(op,"subject")["state"],"expired")
         ledger.close()
+
+
+class LiveDiscrepancyTests(OperationTests):
+    """Behaviours required by real vendor servers."""
+
+    async def test_named_policy_calls_upstream_tool(self):
+        tools = self.config.backends[0].tools
+        tools["safe_restart"] = tools.pop("restart").model_copy(update={"upstream_tool": "restart"})
+        gateway = Gateway(self.config, self.gateway.connector)
+        names = {t.name for t in await gateway.list_tools(self.scopes)}
+        self.assertIn("connect__plan", names)
+        plan = await gateway.call("connect__plan", {"tool": "network__safe_restart", "arguments": self.args},
+                                  self.scopes, "operator")
+        await gateway.call("connect__apply", {"operation_id": plan["operation_id"], "tool": "network__safe_restart",
+                                              "arguments": self.args}, self.scopes, "operator")
+        self.assertEqual(self.session.calls[0][0], "restart")
+        await gateway.shutdown()
+
+    async def test_identical_write_blocked_while_outcome_unknown(self):
+        self.rule.confirmation = "direct"
+        binding = self.gateway.binding(self.name, self.rule, self.args)
+        op = self.gateway.ledger.create("operator", self.name, binding, 300, state="running")
+        self.gateway.ledger.finish(op, "unknown", "test")
+        self.assertTrue((await self.gateway.call(self.name, self.args, self.scopes, "operator")).isError)
+        self.assertEqual(self.session.calls, [])

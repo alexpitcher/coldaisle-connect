@@ -4,12 +4,12 @@
 
 | Upstream | Decision |
 | --- | --- |
-| [HPE Mist official MCP](https://networkingdocs.hpe.com/documentation/us/en/software/mist/automation-integration/shared-content/topics/concept/about-mist-mcp.html) | Optional ad-hoc read-only diagnostics; upstream explicitly excludes automation and writes. Review sensitive configuration outputs. |
-| [Juniper Mist MCP community](https://github.com/vahagn-madatyan/juniper-mist-mcp) (Apache-2.0) | Candidate for read/write; uses Mist API SDK, supports multi-org and explicit write opt-in. Documented WLAN updates and NAC/security policy management. Do not open NAC/security initially. |
-| [UniFi MCP](https://github.com/sirkirby/unifi-mcp) (MIT) | Preferred candidate for network tooling; permissions, change previews, confirmation and redaction already implemented. Keep those controls. |
-| [enuno/unifi-mcp-server](https://github.com/enuno/unifi-mcp-server) (Apache-2.0) | Alternate candidate using official API and network transport; evaluate if controller support requires it. |
+| [tmunzer/mistmcp](https://github.com/tmunzer/mistmcp) (MIT), commit `343a9b4` | **Selected for Mist.** Device, client, event, SLE, RF and troubleshooting reads, plus configuration-object updates including per-device name, radio and LED. Install from its `uv.lock`; an unpinned resolve does not start. |
+| [vahagn-madatyan/juniper-mist-mcp](https://github.com/vahagn-madatyan/juniper-mist-mcp) `0.1.0` | Rejected after live testing: builds its API session before setting the token, so authentication falls through to an interactive prompt, and it has no device-level writes. |
+| [HPE Mist official MCP](https://networkingdocs.hpe.com/documentation/us/en/software/mist/automation-integration/shared-content/topics/concept/about-mist-mcp.html) | Read-only by design. |
+| [UniFi MCP](https://github.com/sirkirby/unifi-mcp) `unifi-network-mcp==0.62.0` (MIT) | **Selected for UniFi.** Needs a local console account: with an API key only, several reads and every write are refused. |
 
-These are separately deployed dependencies, not copied source. Pin a reviewed version or digest during integration, and test its tool schema and transport. Their exact supported capabilities depend on release and controller version. No upstream packages are bundled or automatically downloaded by this gateway.
+Upstreams are separately installed dependencies, not copied source.
 
 ## First deployment
 
@@ -37,33 +37,31 @@ OpenAI tunnel requests have a finite deadline (documented 120 seconds); the gate
 
 ## Pinned provider recipes
 
-Candidate versions reviewed against public upstream source/docs: Mist community `juniper-mist-mcp==0.1.0` and UniFi `unifi-network-mcp==0.62.0`. Versions are not automatically downloaded or executed by Connect. Check upstream release notes, security advisories, dependencies and capabilities before installing. Both released packages install successfully in separate Python 3.13 environments; installation does not validate runtime schemas or controller behavior. Real controllers have not yet been validated.
-
-Install into **separate** isolated virtual environments. Use Python 3.13 for both recipes (UniFi 0.62.0 requires Python 3.13 or later; Mist 0.1.0 requires Python 3.11 or later). For Mist, its documented CLI is:
+Each provider gets its own Python 3.13 environment under `/opt/coldaisle-connect`, a dedicated user and a loopback listener. Units are in [`deploy/`](../deploy).
 
 ```sh
-# In dedicated Mist venv:
-pip install 'juniper-mist-mcp==0.1.0'
-juniper-mist-mcp --transport http --host 127.0.0.1 --port 8000 --env-file /private/mist.env
-# Add --enable-write-tools only for an independently scoped test organization.
+# Mist: from the pinned commit, using the upstream lockfile
+git clone https://github.com/tmunzer/mistmcp && git -C mistmcp checkout 343a9b4
+(cd mistmcp && UV_PROJECT_ENVIRONMENT=/opt/coldaisle-connect/mistmcp uv sync --frozen --no-dev --no-editable -p 3.13)
+
+# UniFi
+python3.13 -m venv /opt/coldaisle-connect/unifi
+/opt/coldaisle-connect/unifi/bin/pip install 'unifi-network-mcp==0.62.0'
 ```
 
-The pinned Mist source uses `org`, `wlan_id` and `body` for WLAN updates. The generated profile limits the body to SSID name/enabled fields only, rejecting unrelated nested fields. Its API response uses an `error` boolean, which the profile checks. The upstream logs WLAN bodies, so never submit credentials in those fields or expose unrestricted body arguments. The profile does not expose NAC/WXLAN/security mutation tools.
+The Mist server holds no credential. Connect sends the token per request, so configure the backend with `bearer_token_env` and the non-secret region header `"headers": {"X-Mist-Cloud": "api.mist.com"}`. Run one UniFi instance per console from a root-owned env file ([example](../deploy/providers.env.example)).
 
-For UniFi, install `unifi-network-mcp==0.62.0` into its own venv. Start the upstream using its documented credential configuration and the variables in [providers.env.example](../deploy/providers.env.example). Enable eager discovery, force standalone loopback HTTP, set a dedicated HTTP bearer token and reference that token by environment variable in the gateway config. Leave upstream redaction and confirmation on. Start with `UNIFI_NETWORK_READ_ONLY=true`; grant only the necessary device update policy after approval. The reboot recipe pins a single MAC and explicitly sends a preview (confirm=false) and verifies the returned preview flags before committing. If a version requires an additional preview token, inspect its schema and configure token binding or leave the write disabled. A successful reboot request means initiated, not proof that the AP recovered.
+Generate candidate policies from the running servers, review them, then merge them into the private config:
 
 ```sh
 coldaisle-operator inspect --config config.json --backend mist
-coldaisle-operator inspect --config config.json --backend unifi
-# Generate candidate policies locally, with identifiers supplied by the operator.
-# Review output and manually merge only selected tools into the private config.
-coldaisle-operator profile --config config.json --backend mist --provider mist --org "$MIST_ORG_ALIAS"
-coldaisle-operator profile --config config.json --backend unifi --provider unifi
-# Include --target for one explicitly approved test WLAN UUID / device MAC.
+coldaisle-operator profile --config config.json --backend mist --provider mist --org ORG_ID --site SITE_ID --target DEVICE_ID
+coldaisle-operator profile --config config.json --backend unifi --provider unifi --target AP_MAC
+coldaisle-operator profile --config config.json --backend switches --provider unifi --target SWITCH_MAC --port 10 --port 11
 coldaisle-operator doctor --config config.json
 ```
 
-The profile generator uses live tools/list to fingerprint actual contracts and skips absent/mismatched tools. It does not modify local config or activate write access; it is not proof the provider implementation is safe. Confirm package version out-of-band. Generic dispatchers remain excluded.
+A policy is a named operation over one upstream tool (`upstream_tool`), with the organization, device and action fixed and the payload constrained by a schema. Writes without that pinning are never generated, and generic dispatchers stay excluded. `scripts/provider_contract.py` checks the profiles against the pinned servers without credentials.
 
 ## Operating writes
 

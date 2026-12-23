@@ -16,6 +16,7 @@ class Strict(BaseModel):
 class Rule(Strict):
     risk: Literal["read", "write", "destructive"]
     description: str = Field(min_length=1, max_length=500)
+    upstream_tool: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,80}$")
     fixed_arguments: dict[str, object] = Field(default_factory=dict)
     allowed_arguments: dict[str, list[object]] = Field(default_factory=dict)
     allow_plain_text: bool = False
@@ -71,6 +72,7 @@ class Backend(Strict):
     namespace: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
     url: str
     bearer_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
+    headers: dict[str, str] = Field(default_factory=dict)
     tools: dict[str, Rule]
 
     @field_validator("url")
@@ -81,6 +83,17 @@ class Backend(Strict):
             raise ValueError("use a fixed HTTP(S) MCP endpoint without credentials, query or fragment")
         if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("non-loopback backends require HTTPS")
+        return value
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        import re
+        for name, content in value.items():
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", name) or re.search(r"authorization|cookie|token|secret|key|^host$", name, re.I):
+                raise ValueError("static headers must be non-secret; use bearer_token_env for credentials")
+            if len(content) > 256 or "\r" in content or "\n" in content:
+                raise ValueError("invalid header value")
         return value
 
     @field_validator("tools")

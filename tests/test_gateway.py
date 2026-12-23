@@ -123,3 +123,37 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackendHeaderTests(unittest.TestCase):
+    def test_static_headers_cannot_carry_credentials(self):
+        from coldaisle_connect.config import Backend
+        Backend(namespace="mist", url="http://127.0.0.1:1/mcp", tools={}, headers={"X-Mist-Cloud": "api.mist.com"})
+        for name in ("Authorization", "Cookie", "X-Api-Key", "Host"):
+            with self.assertRaises(ValueError):
+                Backend(namespace="mist", url="http://127.0.0.1:1/mcp", tools={}, headers={name: "x"})
+
+    def test_claim_codes_are_redacted(self):
+        from coldaisle_connect.gateway import redact
+        self.assertEqual(redact({"magic": "a", "x_authkey": "b", "name": "c"}),
+                         {"magic": "[REDACTED]", "x_authkey": "[REDACTED]", "name": "c"})
+
+
+class ErrorExplanationTests(unittest.TestCase):
+    def test_validation_errors_name_fields_without_values(self):
+        import jsonschema
+        from coldaisle_connect.gateway import explain
+        schema = {"type": "object", "required": ["metric"], "properties": {"name": {"maxLength": 1}}}
+        for instance, expected in (({}, "metric"), ({"metric": 1, "name": "private-value"}, "name")):
+            with self.assertRaises(jsonschema.ValidationError) as caught:
+                jsonschema.validate(instance, schema)
+            self.assertIn(expected, explain(caught.exception))
+            self.assertNotIn("private-value", explain(caught.exception))
+
+    def test_upstream_read_errors_are_scrubbed(self):
+        from coldaisle_connect.gateway import upstream_error
+        def result(text):
+            return types.CallToolResult(isError=True, content=[types.TextContent(type="text", text=text)])
+        self.assertIn("metric is required", upstream_error(result("metric is required")))
+        self.assertNotIn("a" * 40, upstream_error(result("failed " + "a" * 40)))
+        self.assertNotIn("hunter2", upstream_error(result("bad password hunter2")))

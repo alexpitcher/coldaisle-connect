@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible MCP policy gateway for existing infrastructure MCP servers. Connect an authenticated cloud agent to your network tools without reproducing vendor APIs or publishing management interfaces.
 
-**Status: integration-ready development.** Synthetic end-to-end MCP tests exercise authenticated writes, actual loopback upstream transport, signed JWTs and policy denial. The operator CLI, provider profile generation, operation ledger and deployment recipes are implemented. No live vendor controller or hosted OAuth flow has been validated yet. Verify the pinned upstream versions and policies on isolated targets first.
+**Status: integration-ready development.** Synthetic end-to-end MCP tests exercise authenticated writes, actual loopback upstream transport, signed JWTs and policy denial. The operator CLI, provider profile generation, operation ledger and deployment recipes are implemented. Mist reads and device writes have been validated live through the gateway. UniFi writes and the hosted ChatGPT/Codex flow still need validation. Verify policies on isolated targets first.
 
 ## Architecture
 

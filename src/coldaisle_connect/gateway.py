@@ -18,7 +18,7 @@ from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches
 
 LOG = logging.getLogger("coldaisle.audit")
-SENSITIVE = re.compile(r"password|passphrase|secret|token|api.?key|private.?key|credential|psk|community|authorization|cookie|pin.?code", re.I)
+SENSITIVE = re.compile(r"password|passphrase|secret|token|api.?key|private.?key|credential|psk|community|authorization|cookie|pin.?code|magic|claim.?code|auth.?key|x_ssh", re.I)
 
 
 def redact(value):
@@ -31,6 +31,8 @@ def redact(value):
 
 def sanitize(result: types.CallToolResult, rule: Rule) -> types.CallToolResult:
     if result.isError:
+        if rule.risk == "read":
+            return failure(upstream_error(result))
         return failure("Upstream reported failure; inspect private backend logs.")
     if result.structuredContent is not None:
         data = redact(project(result.structuredContent, rule.output_paths))
@@ -69,6 +71,31 @@ def result_data(result):
     return None
 
 
+TOKENISH = re.compile(r"[A-Za-z0-9+/_=-]{32,}")
+
+
+def explain(error):
+    """Name the field that failed validation, without echoing supplied or upstream values."""
+    # The upstream client's task groups wrap errors raised inside a session.
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    if not isinstance(error, jsonschema.ValidationError):
+        return ""
+    where = "/".join(str(part) for part in error.absolute_path) or "arguments"
+    if error.validator == "required":
+        missing = [name for name in error.validator_value if isinstance(error.instance, dict) and name not in error.instance]
+        return f" Missing required field(s) in {where}: {', '.join(missing)}."
+    return f" Field {where} failed the '{error.validator}' rule."
+
+
+def upstream_error(result):
+    """A short, scrubbed provider message so a caller can correct a read request."""
+    text = " ".join(block.text for block in result.content if isinstance(block, types.TextContent))
+    if not text or SENSITIVE.search(text):
+        return "Upstream reported failure; inspect private backend logs."
+    return "Upstream reported failure: " + TOKENISH.sub("[REDACTED]", " ".join(text.split()))[:400]
+
+
 def failure(message: str):
     return types.CallToolResult(isError=True, content=[types.TextContent(type="text", text=message)])
 
@@ -76,7 +103,7 @@ def failure(message: str):
 @asynccontextmanager
 async def upstream(backend: Backend, timeout: int):
     token = backend.token()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {**backend.headers, **({"Authorization": f"Bearer {token}"} if token else {})}
     async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=False, trust_env=False) as http:
         async with streamable_http_client(backend.url, http_client=http) as (read, write, _):
             async with ClientSession(read, write) as session:
@@ -156,15 +183,16 @@ class Gateway:
                 async with asyncio.timeout(self.config.timeout_seconds):
                     async with self.connector(backend, self.config.timeout_seconds) as session:
                         found = await all_tools(session)
-                for tool in found:
-                    rule = allowed.get(tool.name)
-                    if rule is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and rule.confirmation == "plan"):
+                catalog = {t.name: t for t in found}
+                for name, rule in allowed.items():
+                    tool = catalog.get(rule.upstream_tool or name)
+                    if tool is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and rule.confirmation == "plan"):
                         continue
                     try:
                         schema = self.schema(tool, rule)
                     except ValueError:
                         continue
-                    result.append(types.Tool(name=f"{backend.namespace}__{tool.name}",
+                    result.append(types.Tool(name=f"{backend.namespace}__{name}",
                         description=rule.description, inputSchema=schema,
                         annotations=types.ToolAnnotations(readOnlyHint=rule.risk == "read",
                             destructiveHint=rule.risk != "read", idempotentHint=False, openWorldHint=True)))
@@ -211,7 +239,8 @@ class Gateway:
         return {"tools":catalog}
 
     async def lookup(self, session, original, rule):
-        tool = next((t for t in await all_tools(session) if t.name == original), None)
+        upstream_name = rule.upstream_tool or original
+        tool = next((t for t in await all_tools(session) if t.name == upstream_name), None)
         if tool is None or not self.check_annotation(tool, rule):
             raise ValueError("tool or fingerprint mismatch")
         return tool
@@ -242,8 +271,8 @@ class Gateway:
             op = self.ledger.create(subject,name,self.binding(name,rule,args),self.config.plan_ttl_seconds)
             return {"operation_id":op,"tool":name,"expires_in_seconds":self.config.plan_ttl_seconds,
                     "arguments":redact(merged),"risk":rule.risk,"status":"planned"}
-        except Exception:
-            return failure("Plan rejected: schema, scope or target validation failed.")
+        except Exception as error:
+            return failure("Plan rejected: schema, scope or target validation failed." + explain(error))
 
     async def apply(self, op, name, args, scopes, subject, background=False):
         route = self.routes.get(name)
@@ -288,7 +317,10 @@ class Gateway:
             return failure("Use connect__plan and connect__apply for this write.")
         op = None
         if rule.risk != "read":
-            op = self.ledger.create(subject,name,self.binding(name,rule,args),self.config.plan_ttl_seconds,state="running")
+            binding = self.binding(name,rule,args)
+            if self.ledger.unresolved(subject,binding):
+                return failure("An identical write is running or has an unknown outcome. Read live state before retrying.")
+            op = self.ledger.create(subject,name,binding,self.config.plan_ttl_seconds,state="running")
         return await self.execute(name,args,scopes,subject,op)
 
     async def execute(self,name,args,scopes,subject,op=None):
@@ -307,7 +339,7 @@ class Gateway:
                     if rule.preview_arguments:
                         preview_args = {**merged, **rule.preview_arguments}
                         jsonschema.validate(preview_args,tool.inputSchema)
-                        preview = await session.call_tool(original,preview_args)
+                        preview = await session.call_tool(tool.name,preview_args)
                         data = result_data(preview)
                         if preview.isError or not matches(data,rule.preview_expect):
                             raise ValueError("upstream preview refused")
@@ -315,7 +347,7 @@ class Gateway:
                             merged[rule.preview_token_argument] = resolve(data,rule.preview_token_path)
                             jsonschema.validate(merged,tool.inputSchema)
                     sent = True
-                    raw = await session.call_tool(original,merged)
+                    raw = await session.call_tool(tool.name,merged)
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
                         raw = failure("Upstream operation did not satisfy expected success condition.")
                     data = result_data(raw)
@@ -329,14 +361,15 @@ class Gateway:
                         if observed is None:
                             state,note = "unknown","Write returned success; readback not established"
                         else:
-                            state,note = "succeeded","Write returned success; readback matched" if rule.readback_expect else "Write returned success; readback retrieved"
+                            observed, compared = observed
+                            state,note = "succeeded","Write returned success; readback matched" if compared else "Write returned success; readback retrieved"
                             result = types.CallToolResult(content=result.content + observed.content,
                                 structuredContent={"write":result.structuredContent,"readback":observed.structuredContent})
         except asyncio.CancelledError:
             state,note = ("unknown","Interrupted after dispatch; inspect state") if sent else ("failed","Cancelled before dispatch")
             raise
-        except Exception:
-            state,note = ("unknown","Dispatch outcome unknown; inspect state before retry") if sent else ("failed","Validation or connection failed before dispatch")
+        except Exception as error:
+            state,note = ("unknown","Dispatch outcome unknown; inspect state before retry") if sent else ("failed","Validation or connection failed before dispatch." + explain(error))
             result = failure(note)
         finally:
             if op:
@@ -354,14 +387,20 @@ class Gateway:
         try:
             tool = await self.lookup(session,rule.readback_tool,r)
             args = {**rule.readback_arguments,**{key:resolve(merged,path) for key,path in rule.readback_arguments_from.items()}}
-            actual = await session.call_tool(rule.readback_tool,self.validate(tool,r,args))
+            actual = await session.call_tool(tool.name,self.validate(tool,r,args))
             if actual.isError:
                 return None
+            compared = False
             for out_path,in_path in rule.readback_expect.items():
-                if canonical(resolve(result_data(actual),out_path)) != canonical(resolve(merged,in_path)):
+                try:
+                    wanted = resolve(merged,in_path)
+                except ValueError:
+                    continue  # this write did not set that optional field
+                if canonical(resolve(result_data(actual),out_path)) != canonical(wanted):
                     return None
+                compared = True
             observed = sanitize(actual,r)
-            return None if observed.isError else observed
+            return None if observed.isError else (observed, compared)
         except Exception:
             return None
 

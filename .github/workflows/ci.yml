@@ -57,21 +57,34 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install . pip-audit
       - run: pip-audit
-  provider-install:
+  provider-contract:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - package: juniper-mist-mcp
-            version: '0.1.0'
-          - package: unifi-network-mcp
-            version: '0.62.0'
+        provider: [mist, unifi]
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m venv /tmp/provider
-      - run: /tmp/provider/bin/python -m pip install "${{ matrix.package }}==${{ matrix.version }}"
-      - run: /tmp/provider/bin/python -m pip check
-      - run: /tmp/provider/bin/python -c "import importlib.metadata as m; assert m.version('${{ matrix.package }}') == '${{ matrix.version }}'"
+      - run: python -m pip install . uv
+      - name: Install Mist provider from its pinned commit and lockfile
+        if: matrix.provider == 'mist'
+        run: |
+          git clone --quiet https://github.com/tmunzer/mistmcp /tmp/mistmcp
+          git -C /tmp/mistmcp checkout --quiet 343a9b4
+          cd /tmp/mistmcp && UV_PROJECT_ENVIRONMENT=/tmp/provider uv sync --quiet --frozen --no-dev --no-editable -p 3.13
+          python "$GITHUB_WORKSPACE/scripts/provider_contract.py" mist /tmp/provider/bin/mistmcp
+      - name: Install UniFi provider
+        if: matrix.provider == 'unifi'
+        run: |
+          python -m venv /tmp/provider
+          /tmp/provider/bin/python -m pip install --quiet 'unifi-network-mcp==0.62.0'
+          /tmp/provider/bin/python -m pip check
+          python scripts/provider_contract.py unifi /tmp/provider/bin/unifi-network-mcp
+  units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: systemd-analyze verify --man=no deploy/*.service 2>&1 | tee /tmp/verify.log; ! grep -E 'Unknown|Invalid|Failed to parse' /tmp/verify.log

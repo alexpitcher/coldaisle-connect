@@ -18,7 +18,10 @@ class Ledger:
             p = Path(path)
             p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # Reject symlinks and world/group accessible existing ledgers.
-            fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            if p.is_symlink() or (p.exists() and p.stat().st_mode & 0o077):
+                raise ValueError("ledger must be an owner-only regular file")
+            # Lock a sidecar file: on macOS and BSD, flock on the database itself blocks SQLite.
+            fd = os.open(f"{path}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
                 if os.fstat(fd).st_mode & 0o077:
                     raise ValueError("ledger must be owner-only")
@@ -27,6 +30,8 @@ class Ledger:
             except BaseException:
                 os.close(fd)
                 raise
+        if path != ":memory:":
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600))
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -65,6 +70,13 @@ class Ledger:
                             (self.clock(), op))
             return self.get(op, subject)
         return dict(row)
+
+    def unresolved(self, subject, binding):
+        """True while an identical write is running, or recently ended with an unknown outcome."""
+        row = self.db.execute("""SELECT 1 FROM operations WHERE actor=? AND binding=? AND
+          (state='running' OR (state='unknown' AND expires>?)) LIMIT 1""",
+          (self.actor(subject), binding, self.clock())).fetchone()
+        return row is not None
 
     def claim(self, op, subject, tool, binding):
         now = self.clock()

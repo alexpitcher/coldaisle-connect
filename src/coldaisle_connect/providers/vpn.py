@@ -48,6 +48,11 @@ class Vpn:
     async def list_devices(self):
         return (await self.api.get(f"/api/v2/tailnet/{self.tailnet}/devices", fields="all"))["devices"]
 
+    async def enrolment(self, identifier):
+        """The key, only if it enrols devices. The same list holds API tokens, which are left alone."""
+        key = await self.api.get(f"/api/v2/tailnet/{self.tailnet}/keys/{identifier}")
+        return key if key.get("capabilities", {}).get("devices", {}).get("create") is not None else None
+
     async def devices(self):
         out = []
         for d in await self.list_devices():
@@ -70,8 +75,8 @@ class Vpn:
                                                 if d["key_expires_in_days"] is not None and d["key_expires_in_days"] < 14]}
         keys = f"/api/v2/tailnet/{self.tailnet}/keys"
         if name == "enrolments":
-            listed = (await self.api.get(keys)).get("keys") or []
-            return [{"id": k["id"], "expires": k.get("expires"), "purpose": k.get("description")} for k in listed]
+            listed = [await self.enrolment(k["id"]) for k in (await self.api.get(keys)).get("keys") or []]
+            return [{"id": k["id"], "expires": k.get("expires"), "purpose": k.get("description")} for k in listed if k]
         if name == "revoke_device":
             device = next((d for d in await self.list_devices()
                            if args["device"] in (d.get("nodeId"), d.get("id"), d.get("hostname"))), None)
@@ -81,6 +86,8 @@ class Vpn:
             gone = all(d.get("hostname") != device.get("hostname") for d in await self.list_devices())
             return {"device": device.get("hostname"), "removed": gone}
         if name == "revoke_enrolment":
+            if not await self.enrolment(args["id"]):
+                raise ValueError("that is not a device enrolment key")
             await self.api.request("DELETE", f"{keys}/{args['id']}", raw=True)
             return {"id": args["id"], "cancelled": True}
         if name == "create_enrolment":

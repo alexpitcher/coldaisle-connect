@@ -301,6 +301,12 @@ class VpnTests(Upstream):
                 return httpx.Response(200)
             if request.method == "POST":
                 return {"id": "k1", "key": FAKE_KEY, "expires": "2027-01-01T00:00:00Z"}
+            if request.url.path.endswith("/keys/enrol1"):
+                return {"id": "enrol1", "capabilities": {"devices": {"create": {"reusable": False}}}}
+            if request.url.path.endswith("/keys/api1"):
+                return {"id": "api1", "description": "automation"}
+            if request.url.path.endswith("/keys"):
+                return {"keys": [{"id": "enrol1"}, {"id": "api1"}]}
             return {"devices": self.devices}
 
         return Vpn(self.client(handle), "-", ["lab-*"], ["tag:lab"], folder, clock=lambda: NOW)
@@ -325,6 +331,14 @@ class VpnTests(Upstream):
             await vpn.run("revoke_device", {"device": "router"})
         self.assertTrue((await vpn.run("revoke_device", {"device": "lab-1"}))["removed"])
         self.assertNotIn("create_enrolment", [t.name for t in vpn.tools()])
+
+    async def test_api_tokens_in_the_key_list_are_left_alone(self):
+        vpn = self.build(None)
+        self.assertEqual([k["id"] for k in await vpn.run("enrolments", {})], ["enrol1"])
+        with self.assertRaises(ValueError):
+            await vpn.run("revoke_enrolment", {"id": "api1"})
+        self.assertNotIn("DELETE", [method for method, _ in self.methods()])
+        self.assertTrue((await vpn.run("revoke_enrolment", {"id": "enrol1"}))["cancelled"])
 
 
 class BackupTests(Upstream):

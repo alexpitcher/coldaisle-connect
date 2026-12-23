@@ -31,6 +31,10 @@ TOOLS = [
     types.Tool(name="set_widget", description="Rename, enable or disable a widget",
                inputSchema=closed({"id": TEXT, "name": TEXT, "enabled": {"type": "boolean"}}, ["id"]),
                annotations=types.ToolAnnotations(readOnlyHint=False)),
+    types.Tool(name="create_widget", description="Create a disabled widget", inputSchema=closed({"id": TEXT, "name": TEXT}, ["id", "name"]),
+               annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False)),
+    types.Tool(name="delete_widget", description="Delete a widget", inputSchema=closed({"id": TEXT}, ["id"]),
+               annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True)),
 ]
 
 
@@ -46,6 +50,13 @@ def make_app(widgets=None):
     async def call(name, args):
         if name == "list_widgets":
             return {"widgets": [{"id": k, **v} for k, v in state.items()]}
+        if name == "create_widget":
+            if args["id"] in state:
+                raise ValueError("that widget already exists")
+            state[args["id"]] = {"name": args["name"], "enabled": False}
+        if name == "delete_widget":
+            del state[args["id"]]
+            return {"deleted": args["id"]}
         widget = state[args["id"]]
         if name == "set_widget":
             widget.update({k: v for k, v in args.items() if k != "id"})

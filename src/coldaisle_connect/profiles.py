@@ -56,7 +56,8 @@ UNIFI_READS = {
     "unifi_get_ips_events": "Intrusion prevention events",
 }
 MAC = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}"
-OBJECT_ID = r"[0-9a-f]{24}"
+# Consoles use either 24-digit object IDs or UUIDs, depending on version.
+OBJECT_ID = r"(?:[0-9a-f]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
 
 
 CORRELATED = {"list_devices", "list_clients", "search_device", "search_client"}
@@ -222,7 +223,7 @@ def _unifi_key(add, observed, target, ports, wlans, clients, port_profiles, netw
               allowed_arguments={"network_id": networks},
               argument_schema={"type": "object", "required": ["name", "passphrase"], "properties": {
                   "name": ssid, "passphrase": passphrase, "hide_ssid": {"type": "boolean"}, "wlan_band": bands,
-                  "ap_group_ids": {"type": ["array", "null"], "items": {"type": "string", "pattern": OBJECT_ID}}}},
+                  "ap_group_ids": {"type": ["array", "null"], "items": {"type": "string", "pattern": f"^{OBJECT_ID}$"}}}},
               readback_tool="list_wlans", readback_select={"name": "/name"},
               readback_expect={f"/{k}": f"/{k}" for k in ("name", "hide_ssid", "wlan_band", "is_guest")})
 

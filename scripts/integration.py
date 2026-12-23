@@ -164,7 +164,12 @@ async def home(tmp):
         assert any(e["entity"] == "input_boolean.connect_test" for e in await call("list_entities"))
         assert (await call("turn_on", {"entity": "input_boolean.connect_test"}))["verified"]
         assert (await call("turn_off", {"entity": "input_boolean.connect_test"}))["verified"]
-        assert await call("history", {"entity": "input_boolean.connect_test", "hours": 1})
+        for attempt in range(30):  # The recorder writes changes a few seconds after they happen.
+            if await call("history", {"entity": "input_boolean.connect_test", "hours": 1}):
+                break
+            await asyncio.sleep(1)
+        else:
+            raise AssertionError("no history was recorded")
         await call("entity_state", {"entity": "input_boolean.other"}, expect_error=True)
 
 

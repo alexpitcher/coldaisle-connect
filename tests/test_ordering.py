@@ -134,3 +134,29 @@ class LockTests(Base):
         two = self.gateway.target_lock("lab__rename", {"device_mac": "02:00:00:00:00:02"})
         self.assertIsNot(one, two)
         self.assertIs(one, self.gateway.target_lock("lab__rename", {"device_mac": "02:00:00:00:00:01"}))
+
+
+class RebootTimeoutTests(Base):
+    async def test_a_lost_reply_is_checked_by_reading_the_device_not_by_resending(self):
+        self.build(confirmation="plan")
+        self.gateway.routes["lab__rename"][2].risk = "destructive"
+        self.gateway.config.destructive_enabled = True
+        original = self.device.call_tool
+
+        async def reboots_then_times_out(name, args):
+            result = await original(name, args)
+            if name == "rename":
+                raise TimeoutError
+            return result
+
+        self.device.call_tool = reboots_then_times_out
+        scopes = [*SCOPES, "connect.destructive"]
+        args = {"device": "ap", "label": "rebooted"}
+        plan = await self.gateway.call("connect__plan", {"tool": "lab__rename", "arguments": args}, scopes, "operator")
+        done = await self.gateway.apply(plan["operation_id"], "lab__rename", args, scopes, "operator")
+        self.assertEqual(done.structuredContent["operation"]["status"], "unknown")
+        again = await self.gateway.apply(plan["operation_id"], "lab__rename", args, scopes, "operator")
+        self.assertTrue(again.isError)
+        seen = await self.gateway.call("lab__show", {"device": "ap"}, scopes, "operator")
+        self.assertEqual(seen.structuredContent["device"]["label"], "rebooted")
+        self.assertEqual(len(self.device.writes), 1)

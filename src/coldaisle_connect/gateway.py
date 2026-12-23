@@ -7,6 +7,7 @@ import hashlib
 import logging
 import re
 import time
+from collections import deque
 from fnmatch import fnmatchcase
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -184,6 +185,61 @@ CONFIRM_WITH_USER = ("STOP. Nothing has changed yet. Show the user the tool, the
                      "is not confirmation.")
 
 
+MISSING = object()
+
+
+def rename(text, public):
+    return re.sub(r"(?<![A-Za-z0-9_])(mist|unifi)_[a-z0-9_]+", lambda m: public.get(m.group(0), m.group(0)), text)
+
+
+def describe(schema, public):
+    if isinstance(schema, dict):
+        return {k: rename(v, public) if k == "description" and isinstance(v, str) else describe(v, public)
+                for k, v in schema.items()}
+    return [describe(v, public) for v in schema] if isinstance(schema, list) else schema
+
+
+def verified_fields(rule, merged, observed):
+    """Live values of exactly the fields this write set."""
+    data, out = result_data(observed), {}
+    for out_path, in_path in rule.readback_expect.items():
+        try:
+            resolve(merged, in_path)
+            out[out_path] = resolve(data, out_path)
+        except ValueError:
+            continue
+    return out
+
+
+def brief(result, limit=1500):
+    """A write with nothing to read back: keep the provider's reply short; reads give the detail."""
+    text = "".join(block.text for block in result.content) or canonical(result.structuredContent)
+    if len(text) <= limit:
+        return result
+    reply = {"reply_excerpt": text[:limit], "truncated": True}
+    return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(reply))], structuredContent=reply)
+
+
+def exact_undo(backend, rule, merged, changes, prior, recipe):
+    """(undo, reason there is none). Restoring a value must not leave behind a setting that was not there."""
+    if prior is MISSING:
+        return None, "No undo offered: the previous explicit settings could not be read."
+    if prior is None:
+        def fill(value):
+            if isinstance(value, str) and value.startswith("$/"):
+                return resolve(merged, value[1:])
+            if isinstance(value, list):
+                return [fill(v) for v in value]
+            if isinstance(value, dict):
+                return {k: fill(v) for k, v in value.items()}
+            return value
+        return {"tool": f"{backend.namespace}__{rule.restore_tool}", "arguments": fill(rule.restore_arguments)}, None
+    added = sorted(pointer_parts(c["field"])[-1] for c in changes if pointer_parts(c["field"])[-1] not in prior)
+    if added:
+        return None, f"No exact undo: this write added {', '.join(added)} to an existing override, and it cannot remove single fields."
+    return recipe, None
+
+
 def lookup_path(data, path):
     try:
         return True, resolve(data, path)
@@ -259,6 +315,7 @@ class Gateway:
         self.connector = connector
         self.ledger = ledger or Ledger(configuration.ledger_path)
         self.tasks = set()
+        self.timings = deque(maxlen=2000)
         self.routes = {f"{b.namespace}__{name}": (b, name, rule)
                        for b in configuration.backends for name, rule in b.tools.items()}
 
@@ -283,6 +340,18 @@ class Gateway:
                 return "missing_destructive_scope"
         return None
 
+    def refusal(self, name, route, scopes, subject):
+        """Why a call was refused, without revealing tools this caller was never given."""
+        reason = self.denial(name, route[2], scopes, subject) if route else None
+        if reason and reason != "not_granted":
+            return f"Tool not permitted: {reason}."
+        suffix = name.rsplit("__", 1)[-1]
+        similar = [other for other, (_, _, rule) in self.routes.items()
+                   if other.rsplit("__", 1)[-1] == suffix and other != name and self.permitted(other, rule, scopes, subject)]
+        hint = f" The same operation is available as: {', '.join(sorted(similar)[:5])}." if similar else ""
+        return ("Tool not permitted: it is not in this server's current tool list. Refresh the tool list "
+                "(reconnect the connector) if you saw it there." + hint)
+
     def permitted(self, name, rule, scopes, subject=None):
         return self.denial(name, rule, scopes, subject) is None
 
@@ -298,6 +367,10 @@ class Gateway:
                 raise ValueError("Configured fixed argument not advertised")
             schema.get("properties", {}).pop(key, None)
             schema["required"] = [x for x in schema.get("required", []) if x != key]
+        forbidden = (rule.argument_schema or {}).get("not", {})
+        for clause in [forbidden, *forbidden.get("anyOf", [])]:
+            for key in clause.get("required", []) if len(clause.get("required", [])) == 1 else []:
+                schema.get("properties", {}).pop(key, None)
         # Argument constraints are enforced again on every invocation.
         for key, values in rule.allowed_arguments.items():
             if key not in schema.get("properties", {}):
@@ -328,6 +401,8 @@ class Gateway:
                     async with self.connector(backend, self.config.timeout_seconds) as session:
                         found = await all_tools(session)
                 catalog = {t.name: t for t in found}
+                # 38: provider descriptions name their own tools; point them at the names exposed here.
+                public = {rule.upstream_tool or n: f"{backend.namespace}__{n}" for n, rule in backend.tools.items()}
                 for name, rule in allowed.items():
                     tool = catalog.get(rule.upstream_tool or name)
                     if tool is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and rule.confirmation == "plan"):
@@ -337,7 +412,7 @@ class Gateway:
                     except ValueError:
                         continue
                     result.append(types.Tool(name=f"{backend.namespace}__{name}",
-                        description=rule.description, inputSchema=schema,
+                        description=rename(rule.description, public), inputSchema=describe(schema, public),
                         annotations=types.ToolAnnotations(readOnlyHint=rule.risk == "read",
                             destructiveHint=rule.risk != "read", idempotentHint=False, openWorldHint=True)))
             except Exception:
@@ -358,6 +433,10 @@ class Gateway:
             spec("connect__operation_status","Get your operation status",{"operation_id":string},["operation_id"],True),
             spec("connect__operations","List your last 50 operations",{},[],True),
             spec("connect__capabilities","List every configured tool, whether you can use it now and why not",{},[],True),
+            spec("connect__reconcile","After a write ended as unknown or timed out: read live state and report whether "
+                 "it shows the requested values. Never writes",{"operation_id":string,"tool":string,"arguments":args},
+                 ["operation_id","tool","arguments"],True),
+            spec("connect__metrics","Latency of recent calls by tool and stage",{},[],True),
         ]
         if any(r.correlate and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
             result.append(spec("connect__find","Find a device or client by MAC, name or IP across all providers, with sources and disagreements",
@@ -504,7 +583,39 @@ class Gateway:
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
             return {"operation_id":op,"status":"running"}
-        return await self.execute(name,args,scopes,subject,op)
+        return await self.settle(op,name,args,scopes,subject)
+
+    async def settle(self, op, name, args, scopes, subject):
+        """Run a recorded write as its own task, so a client that gives up does not interrupt it."""
+        task = asyncio.create_task(self.execute(name,args,scopes,subject,op),name="connect-operation")
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        done, _ = await asyncio.wait({task}, timeout=self.config.write_wait_seconds)
+        if done:
+            return task.result()
+        status = {"operation_id":op,"status":"running","note":"Still in progress. Do not send it again; "
+                  "call connect__operation_status, then connect__reconcile if it ends as unknown."}
+        return types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(status))],
+                                    structuredContent={"operation":status})
+
+    async def reconcile(self, op, name, args, scopes, subject):
+        """Read live state for an uncertain write. It never writes."""
+        record = self.ledger.get(op, subject)
+        route = self.routes.get(name)
+        if not record or record["tool"] != name or not route or not self.permitted(name, route[2], scopes, subject):
+            return failure("No such operation for that tool.")
+        backend, original, rule = route
+        answer = {"operation_id":op,"recorded_status":record["state"],"note":record["note"],"requested_state_observed":None}
+        if record["state"] != "running" and rule.readback_expect:
+            async with asyncio.timeout(self.config.timeout_seconds):
+                async with self.connector(backend,self.config.timeout_seconds) as session:
+                    merged = self.validate(await self.lookup(session,original,rule),rule,args)
+                    observed = await self.readback(session,backend,rule,merged)
+            answer["requested_state_observed"] = bool(observed and observed[1])
+            answer["meaning"] = ("Live state matches the arguments given. That does not prove this operation applied it."
+                                 if answer["requested_state_observed"] else
+                                 "Live state does not show the requested values. Inspect it before writing again.")
+        return answer
 
     async def call(self, name, args, scopes, subject):
         if not subject or self.config.auth.read_scope not in scopes:
@@ -521,6 +632,10 @@ class Gateway:
                     return await self.write_catalog(scopes, subject)
                 if name == "connect__find":
                     return await self.find(args["query"],scopes,subject)
+                if name == "connect__reconcile":
+                    return await self.reconcile(args["operation_id"],args["tool"],args["arguments"],scopes,subject)
+                if name == "connect__metrics":
+                    return self.metrics()
                 if name == "connect__capabilities":
                     return await self.capabilities(scopes, subject)
                 if name == "connect__plan":
@@ -532,7 +647,7 @@ class Gateway:
         route = self.routes.get(name)
         if not route or not self.permitted(name, route[2], scopes, subject):
             LOG.warning("denied tool=%s", name if route else "unlisted")
-            return failure("Tool not permitted.")
+            return failure(self.refusal(name, route, scopes, subject))
         rule = route[2]
         if rule.risk != "read" and rule.confirmation != "direct":
             return failure("Use connect__plan and connect__apply for this write.")
@@ -542,6 +657,7 @@ class Gateway:
             if self.ledger.unresolved(subject,binding):
                 return failure("An identical write is running or has an unknown outcome. Read live state before retrying.")
             op = self.ledger.create(subject,name,binding,self.config.plan_ttl_seconds,state="running")
+            return await self.settle(op,name,args,scopes,subject)
         return await self.execute(name,args,scopes,subject,op)
 
     async def execute(self,name,args,scopes,subject,op=None):
@@ -551,12 +667,24 @@ class Gateway:
         state, note = "failed", "Validation rejected before dispatch"
         result = failure(note)
         LOG.info("started tool=%s risk=%s actor=%s operation=%s",name,rule.risk,self.ledger.actor(subject)[:16],op)
+        began = mark = time.monotonic()
+        stages = {}
+
+        def stage(label):
+            nonlocal mark
+            now = time.monotonic()
+            stages[label] = round((now - mark) * 1000)
+            mark = now
+
+        prior = MISSING
         try:
             if not self.permitted(name,rule,scopes,subject):
                 raise ValueError("permission revoked")
             async with asyncio.timeout(self.config.timeout_seconds):
                 async with self.connector(backend,self.config.timeout_seconds) as session:
+                    stage("connect")
                     tool = await self.lookup(session,original,rule)
+                    stage("discover")
                     merged = self.validate(tool,rule,args)
                     if rule.preview_arguments:
                         preview_args = {**merged, **rule.preview_arguments}
@@ -570,8 +698,12 @@ class Gateway:
                             jsonschema.validate(merged,tool.inputSchema)
                     if op:
                         changes = await self.current(session,backend,rule,merged)
+                        if rule.prior_tool:
+                            prior = await self.prior(session,backend,rule,merged)
+                        stage("prepare")
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
+                    stage("dispatch")
                     if rule.confirm_tool and not raw.isError:
                         raw = await self.confirm(session,rule,result_data(raw)) or raw
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
@@ -584,15 +716,25 @@ class Gateway:
                     result = hide(sanitize(raw,rule),secrets(merged))
                     state = "succeeded" if not result.isError else "unknown" if op else "failed"
                     note = "Upstream returned success" if state == "succeeded" else "Upstream outcome not established"
-                    if op and state == "succeeded" and rule.readback_tool:
+                    if op and rule.readback_tool:
                         observed = await self.readback(session,backend,rule,merged)
-                        if observed is None:
+                        stage("readback")
+                        if state != "succeeded":
+                            # 37: say what the device shows without claiming this write did it.
+                            if observed is not None and observed[1]:
+                                note += ". Readback shows the requested values, which does not prove this write applied them"
+                        elif observed is None:
                             state,note = "unknown","Write returned success; readback not established"
                         else:
-                            observed, compared = observed
-                            state,note = "succeeded","Write returned success; readback matched" if compared else "Write returned success; readback retrieved"
-                            result = types.CallToolResult(content=result.content + observed.content,
-                                structuredContent={"write":result.structuredContent,"readback":observed.structuredContent})
+                            compared = observed[1]
+                            note = "Write returned success; readback matched" if compared else "Write returned success; readback retrieved"
+                            # 39: only the fields this write set, not the whole object.
+                            verified = {"verified": verified_fields(rule, merged, observed[0]),
+                                        "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                            result = types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(verified))],
+                                                          structuredContent=verified)
+                    elif op and state == "succeeded":
+                        result = brief(result)
         except asyncio.CancelledError:
             state,note = ("unknown","Interrupted after dispatch; inspect state") if sent else ("failed","Cancelled before dispatch")
             raise
@@ -602,18 +744,58 @@ class Gateway:
         finally:
             if op:
                 self.ledger.finish(op,state,note)
-            LOG.info("completed tool=%s state=%s operation=%s",name,state,op)
+            total = round((time.monotonic() - began) * 1000)
+            self.timings.append((name, state, total, stages))
+            LOG.info("completed tool=%s state=%s operation=%s ms=%s stages=%s",name,state,op,total,
+                     ",".join(f"{k}:{v}" for k, v in stages.items()))
         if op:
             status = {"operation_id":op,"status":state,"note":note}
             if changes and sent:
                 status["changes"] = changes
+                if changes and all("before" in c and c["before"] == c["after"] for c in changes):
+                    status["no_change"] = "The requested values were already present before this write."
                 undo = undo_recipe(name,rule,args,changes)
+                if rule.prior_tool:
+                    undo, why = exact_undo(backend,rule,merged,changes,prior,undo)
+                    if why:
+                        status["undo_note"] = why
                 if undo:
                     status["undo"] = undo
             return types.CallToolResult(isError=state!="succeeded",
                  content=[types.TextContent(type="text",text=json.dumps(status))]+result.content,
                  structuredContent={"operation":status,"result":result.structuredContent})
         return result
+
+    async def prior(self,session,backend,rule,merged):
+        """The explicit setting that existed before a write: a dict, None if there was none, or MISSING."""
+        try:
+            reader = backend.tools[rule.prior_tool]
+            tool = await self.lookup(session,rule.prior_tool,reader)
+            args = {key: resolve(merged,path) for key, path in rule.prior_arguments_from.items()}
+            reply = await session.call_tool(tool.name,self.validate(tool,reader,args))
+            if reply.isError:
+                return MISSING
+            items = resolve(result_data(reply),rule.prior_items)
+            wanted = {field: resolve(merged,path) for field, path in rule.prior_select.items()}
+            found = [i for i in items if all(i.get(k) == v for k, v in wanted.items())]
+            return MISSING if len(found) > 1 else found[0] if found else None
+        except Exception:
+            return MISSING
+
+    def metrics(self):
+        """Latency of recent calls in this process, by tool and stage. No arguments or replies are kept."""
+        def spread(values):
+            values = sorted(values)
+            return {"count": len(values), "p50_ms": values[(len(values) - 1) // 2],
+                    "p95_ms": values[min(len(values) - 1, int(len(values) * 0.95))], "max_ms": values[-1]}
+        tools, stages = {}, {}
+        for name, state, total, parts in self.timings:
+            tools.setdefault(name, []).append(total)
+            for label, value in parts.items():
+                stages.setdefault(label, []).append(value)
+        return {"samples": len(self.timings), "stages": {k: spread(v) for k, v in stages.items()},
+                "slowest_tools": dict(sorted(((n, spread(v)) for n, v in tools.items()),
+                                             key=lambda item: -item[1]["p95_ms"])[:20])}
 
     async def confirm(self,session,rule,pending):
         tool = next((t for t in await all_tools(session) if t.name == rule.confirm_tool), None)

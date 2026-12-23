@@ -180,6 +180,7 @@ def _mist(add, org, site, target, wlans=()):
     uuid.UUID(org)
     fixed = {"org_id": org}
     where = f"Organization ID is fixed. "
+    add("get_constants", "mist_get_constants", "read", "Valid insight metrics, event types and alarm definitions")
     add("search_device", "mist_search_device", "read", where + "Find APs and switches, status and firmware", fixed_arguments=fixed)
     add("search_client", "mist_search_client", "read", where + "Find wireless or wired clients", fixed_arguments=fixed)
     add("search_events", "mist_search_events", "read", where + "Device, client and alarm events", fixed_arguments=fixed)
@@ -387,7 +388,11 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
                 "not": {"required": ["remove_port_idxs"]}},
             readback_tool="get_port_stats", readback_arguments_from={"mac_address": "/mac_address"},
             readback_items="/details/port_table", readback_select={"port_idx": "/port_overrides/0/port_idx"},
-            readback_expect={f"/{k}": f"/port_overrides/0/{k}" for k in ("poe_mode", "name")}, **preview)
+            readback_expect={f"/{k}": f"/port_overrides/0/{k}" for k in ("poe_mode", "name")},
+            prior_tool="get_switch_ports", prior_arguments_from={"mac_address": "/mac_address"},
+            prior_items="/details/port_overrides", prior_select={"port_idx": "/port_overrides/0/port_idx"},
+            restore_tool="reset_spare_port",
+            restore_arguments={"port_overrides": [], "remove_port_idxs": ["$/port_overrides/0/port_idx"]}, **preview)
         add("reset_spare_port", "unifi_set_switch_port_profile", "write",
             "Return one approved spare switch port to its default settings. port_overrides must be empty",
             fixed_arguments=pinned, argument_schema={"type": "object", "required": ["port_overrides", "remove_port_idxs"],

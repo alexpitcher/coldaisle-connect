@@ -49,7 +49,7 @@ python3.13 -m venv /opt/coldaisle-connect/unifi
 /opt/coldaisle-connect/unifi/bin/pip install 'unifi-network-mcp==0.62.0'
 ```
 
-The Mist server holds no credential. Connect sends the token per request, so configure the backend with `bearer_token_env` and the non-secret region header `"headers": {"X-Mist-Cloud": "api.mist.com"}`. Run one UniFi instance per console from a root-owned env file ([example](../deploy/providers.env.example)).
+The Mist server holds no credential. Connect sends the token per request, so configure the backend with `bearer_token_env` and the non-secret region header `"headers": {"X-Mist-Cloud": "api.mist.com"}`. With a Network API key only, the library allows reads. To change device settings with the key, start the provider with `scripts/unifi_key_writes.py` using the provider environment's Python; it also permits `PUT` to a single device and nothing else. Run one UniFi instance per console from a root-owned env file ([example](../deploy/providers.env.example)).
 
 Generate candidate policies from the running servers, review them, then merge them into the private config:
 

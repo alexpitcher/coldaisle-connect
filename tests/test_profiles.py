@@ -102,3 +102,39 @@ class OperationCoverageTests(unittest.TestCase):
             propose("unifi", catalog, wlans=["not-an-id"])
         with self.assertRaises(ValueError):
             propose("unifi", catalog, clients=["everyone"])
+
+
+class PortLifecycleTests(unittest.TestCase):
+    MAC = "02:00:00:00:00:01"
+
+    def test_port_changes_are_read_back_and_reset_only_approved_ports(self):
+        import jsonschema
+        catalog = _catalog("unifi_get_port_stats", "unifi_set_switch_port_profile")
+        catalog[0]["annotations"] = {"readOnlyHint": True}
+        tools = propose("unifi", catalog, target=self.MAC, ports=[5, 6])["tools"]
+        self.assertEqual(tools["set_spare_port"]["readback_items"], "/details/port_table")
+        reset = tools["reset_spare_port"]["argument_schema"]
+        jsonschema.validate({"port_overrides": [], "remove_port_idxs": [5]}, reset)
+        for bad in ({"port_overrides": [], "remove_port_idxs": [1]},
+                    {"port_overrides": [], "remove_port_idxs": [5, 6]},
+                    {"port_overrides": [{"port_idx": 5}], "remove_port_idxs": [5]}):
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad, reset)
+        write = tools["set_spare_port"]["argument_schema"]
+        for bad in ({"port_overrides": [{"port_idx": 1}]},  # uplink or unapproved port
+                    {"port_overrides": [{"port_idx": 5, "portconf_id": "f" * 24}]},
+                    {"port_overrides": [{"port_idx": 5, "autoneg": False}]},  # unexpected nested field
+                    {"port_overrides": [{"port_idx": 5}], "remove_port_idxs": [6]}):
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad, write)
+
+
+class ListReadbackTests(unittest.TestCase):
+    def test_nested_list_item_is_selected_and_undo_rewrites_list_arguments(self):
+        from coldaisle_connect.gateway import put_path, select
+        data = {"details": {"port_table": [{"port_idx": 5, "poe_mode": "off"}, {"port_idx": 6, "poe_mode": "auto"}]}}
+        args = {"port_overrides": [{"port_idx": 5, "poe_mode": "off"}]}
+        row = select(data, {"port_idx": "/port_overrides/0/port_idx"}, args, "/details/port_table")
+        self.assertEqual(row["poe_mode"], "off")
+        put_path(args, "/port_overrides/0/poe_mode", "auto")
+        self.assertEqual(args["port_overrides"][0]["poe_mode"], "auto")

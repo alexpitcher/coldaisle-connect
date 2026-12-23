@@ -53,8 +53,10 @@ def structured(result):
     return content
 
 
-def select(data, selectors, arguments):
+def select(data, selectors, arguments, items_at=None):
     """Pick the one item of a list reply that belongs to the object being changed."""
+    if items_at:
+        data = resolve(data, items_at)
     if not selectors:
         return data
     items = data.get("result") if isinstance(data, dict) else data
@@ -143,7 +145,7 @@ def lookup_path(data, path):
 def put_path(data, path, value):
     parts = pointer_parts(path)
     for part in parts[:-1]:
-        data = data[part]
+        data = data[int(part)] if isinstance(data, list) else data[part]
     data[parts[-1]] = value
 
 
@@ -570,7 +572,7 @@ class Gateway:
             return None
         try:
             _, actual = await self.read_state(session,backend,rule,merged)
-            observed = None if actual.isError else select(result_data(actual),rule.readback_select,merged)
+            observed = None if actual.isError else select(result_data(actual),rule.readback_select,merged,rule.readback_items)
         except Exception:
             observed = None
         return describe_changes(rule,merged,observed)
@@ -581,7 +583,7 @@ class Gateway:
             if actual.isError:
                 return None
             if rule.readback_select:
-                item = select(result_data(actual),rule.readback_select,merged)
+                item = select(result_data(actual),rule.readback_select,merged,rule.readback_items)
                 actual = types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(item))],
                                               structuredContent=item)
             compared = False

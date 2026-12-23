@@ -31,7 +31,8 @@ class CorrelateTests(unittest.TestCase):
     def test_a_client_rename_is_read_back_and_limited_to_approved_clients(self):
         def entry(name, read):
             return {"name": name, "description": name, "schema_sha256": "0" * 64, "annotations": {"readOnlyHint": read},
-                    "inputSchema": {"type": "object", "properties": {"mac_address": {"type": "string"}}}}
+                    "inputSchema": {"type": "object", "properties": {"mac_address": {"type": "string"}, "name": {"type": "string"},
+                                                                  "confirm": {"type": "boolean"}}}}
 
         catalog = [entry("unifi_get_client_details", True), entry("unifi_rename_client", False)]
         rule = propose("unifi", catalog, clients=["02:00:00:00:00:01"])["tools"]["rename_client"]

@@ -1,0 +1,36 @@
+# Capability matrix
+
+**Status:** current with the pinned versions below. "Live" means a read or reversible write was run
+against real equipment through the gateway; "CI" means against a disposable real service in CI;
+"contract" means checked against the pinned provider's advertised tools only.
+
+## Network and estate providers
+
+| Provider | Licence and pin | Reads | Writes | Evidence |
+|---|---|---|---|---|
+| Juniper Mist (`tmunzer/mistmcp`) | MIT, commit `343a9b4` | Inventory, events, SLE, insights, constants, wired and WAN objects the token can see | AP settings, WLANs, configuration objects. Upgrades and utilities left out | Live: AP and WLAN lifecycle. Wired/WAN writes: contract |
+| UniFi (`sirkirby/unifi-mcp`) | MIT, `0.62.0` | Devices, clients, ports, routes, DNS, NAT, firewall, VPN, events | Narrow device, port and client rules | Live: port and AP changes with undo |
+| UniFi API key (`pete-builds/mcp-unifi`) | MIT, commit `946be72` | Devices, clients, WLANs, networks, port profiles | WLAN and client lifecycle | Live: WLAN lifecycle on a test site |
+| NetBox (`netboxlabs/netbox-mcp-server`) | Apache-2.0, pinned commit | Inventory and IPAM objects | As the pinned server offers | Live reads |
+| LibreNMS (`mhajder/librenms-mcp`) | MIT, pinned commit | Monitoring data | As the pinned server offers | Live reads |
+| Proxmox (included) | this repository | Guests, nodes, storage, tasks, statistics | Power and backup; restore only into a rehearsal range; no delete | Live reads; backup rehearsal: contract |
+
+## Service providers (included, fixed operation lists)
+
+| Provider | What it does | Evidence |
+|---|---|---|
+| `monitoring` | Prometheus queries and targets, incidents, bounded silences | CI |
+| `ci` | Listed Jenkins jobs and GitHub workflows, runs and scrubbed logs | CI (Jenkins); GitHub: contract |
+| `inventory` | NetBox and Technitium DNS reconciliation; previewed record changes | CI (DNS real, NetBox stood in) |
+| `services` | Listed containers: health, logs, actions and named chores | CI |
+| `home` | Listed Home Assistant entities | CI |
+| `storage` | TrueNAS and Nextcloud health; no file access | Nextcloud: CI; TrueNAS: contract |
+| `vpn` | Tailscale devices and enrolment keys | contract |
+
+Each provider runs as its own process with its own credential, listens on loopback, and is admitted
+by reviewed schema fingerprints. A credential for one is never visible to another.
+
+## Not supported
+
+Aruba Central, EdgeConnect and SRX have no adapter. Nothing here assumes they behave like Mist or
+UniFi. Adding one follows "Add a provider" in the README, read-only first.

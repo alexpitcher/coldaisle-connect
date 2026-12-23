@@ -7,7 +7,7 @@ name = "coldaisle-connect"
 version = "0.1.0"
 description = "Policy-controlled gateway for existing infrastructure MCP servers"
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.29,<2", "httpx>=0.28,<1", "PyJWT[crypto]>=2.10,<3", "uvicorn>=0.34,<1", "jsonschema>=4.23,<5", "pydantic>=2.10,<3"]
+dependencies = ["mcp>=1.29,<2", "httpx>=0.28,<1", "PyJWT[crypto]>=2.10,<3", "uvicorn>=0.34,<1", "jsonschema>=4.23,<5", "pydantic>=2.10,<3", "websockets>=13,<17"]
 
 [project.scripts]
 coldaisle-connect = "coldaisle_connect.__main__:main"

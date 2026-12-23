@@ -43,6 +43,8 @@ class Rule(Strict):
     choices_tool: str | None = None
     choices_arguments: dict[str, object] = Field(default_factory=dict)
     choices_argument: str | None = None
+    # Check a radio change against what this AP model reports: which radios it has and their power range.
+    radio_tool: str | None = None
     prior_tool: str | None = None
     prior_arguments_from: dict[str, str] = Field(default_factory=dict)
     prior_items: str | None = None
@@ -210,6 +212,8 @@ class Config(Strict):
                 if rule.choices_tool is not None and (not rule.choices_argument or b.tools.get(rule.choices_tool) is None
                                                       or b.tools[rule.choices_tool].risk != "read"):
                     raise ValueError("choices_tool needs a read tool on the same backend and an argument pointer")
+                if rule.radio_tool is not None and getattr(b.tools.get(rule.radio_tool), "risk", None) != "read":
+                    raise ValueError("radio_tool needs a read tool on the same backend")
                 if rule.prior_tool is not None:
                     if b.tools.get(rule.prior_tool) is None or b.tools[rule.prior_tool].risk != "read":
                         raise ValueError("prior_tool must reference a configured read tool on the same backend")

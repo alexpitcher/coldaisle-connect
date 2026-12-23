@@ -23,5 +23,6 @@ class ExtraRequestTests(unittest.TestCase):
 
     def test_reads_stay_within_the_site(self):
         self.assertTrue(self.allowed("GET", "/proxy/network/api/s/default/stat/device"))
+        self.assertTrue(self.allowed("GET", "/proxy/network/api/s/default/stat/device/02:00:00:00:00:01"))
         self.assertFalse(self.allowed("GET", "/proxy/network/api/s/other/stat/device"))
         self.assertFalse(self.allowed("GET", "/proxy/network/api/s/default/stat/../cmd/devmgr"))

@@ -17,7 +17,7 @@ def extra_request_allowed(method, path, site):
         return False
     rest = found.group(1)
     if method == "GET":
-        return bool(re.fullmatch(r"(?:stat|rest|list)(?:/[A-Za-z0-9_-]+)+", rest))
+        return bool(re.fullmatch(r"(?:stat|rest|list)(?:/[A-Za-z0-9_:-]+)+", rest))
     if method == "PUT":
         return bool(re.fullmatch(r"rest/device/[0-9a-f]{24}", rest))
     return False

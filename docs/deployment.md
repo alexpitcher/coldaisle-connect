@@ -23,7 +23,7 @@ These are separately deployed dependencies, not copied source. Pin a reviewed ve
 8. Enable global writes and grant the write scope only after an isolated permitted change, denial of unauthorized target/scope, and live state readback have been tested. Turning on writes does not enable destructive operations. Respect upstream preview/confirmation, and do not automatically invoke a generic confirmation tool without binding it to the permitted operation.
 9. Persist configuration and service supervision privately. Revoke scopes or disable writes to stop changes. Keep independent administration and recovery paths.
 
-OpenAI tunnel requests have a finite deadline (documented 120 seconds); the gateway uses a shorter configurable operation timeout (default 30 seconds). For long operations use an upstream job API and status checks; the initial gateway does not implement a job queue.
+OpenAI tunnel requests have a finite deadline (documented 120 seconds); the gateway uses a shorter configurable operation timeout (default 30 seconds). For long operations prefer an upstream job API and status checks; Connect also supports in-process background execution with durable operation records, but not a durable execution queue.
 
 ## Acceptance
 
@@ -37,9 +37,9 @@ OpenAI tunnel requests have a finite deadline (documented 120 seconds); the gate
 
 ## Pinned provider recipes
 
-Candidate versions reviewed against public upstream source/docs: Mist community `juniper-mist-mcp==0.1.0` and UniFi `unifi-network-mcp==0.62.0`. Versions are not automatically downloaded or executed by Connect. Check upstream release notes, security advisories, dependencies and capabilities before installing. Real controllers and the released wheels have not yet been validated by this project.
+Candidate versions reviewed against public upstream source/docs: Mist community `juniper-mist-mcp==0.1.0` and UniFi `unifi-network-mcp==0.62.0`. Versions are not automatically downloaded or executed by Connect. Check upstream release notes, security advisories, dependencies and capabilities before installing. Both released packages install successfully in separate Python 3.13 environments; installation does not validate runtime schemas or controller behavior. Real controllers have not yet been validated.
 
-Install into **separate** isolated virtual environments. For Mist, its documented CLI is:
+Install into **separate** isolated virtual environments. Use Python 3.13 for both recipes (UniFi 0.62.0 requires Python 3.13 or later; Mist 0.1.0 requires Python 3.11 or later). For Mist, its documented CLI is:
 
 ```sh
 # In dedicated Mist venv:

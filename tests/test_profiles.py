@@ -67,3 +67,12 @@ class ProfileTests(unittest.TestCase):
     def test_json_text_response(self):
         result = types.CallToolResult(content=[types.TextContent(type="text", text='{"success":false}')])
         self.assertEqual(result_data(result), {"success": False})
+
+
+class PreviewTokenTests(unittest.TestCase):
+    def test_token_is_carried_when_the_provider_issues_one(self):
+        catalog = [{"name": "unifi_rename_device", "schema_sha256": "0" * 64, "annotations": {},
+                    "inputSchema": {"properties": {k: {} for k in ("mac_address", "name", "confirm", "preview_token")}}}]
+        rule = propose("unifi", catalog, target="02:00:00:00:00:01")["tools"]["rename_device"]
+        self.assertEqual(rule["preview_token_argument"], "preview_token")
+        self.assertIn("preview_token", rule["fixed_arguments"])

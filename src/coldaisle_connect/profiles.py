@@ -69,6 +69,11 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=()):
         if not keys <= entry["inputSchema"].get("properties", {}).keys():
             skipped.append({"tool": name, "reason": "argument contract mismatch"})
             return
+        # Some providers issue a one-time token with the preview and refuse to apply without it.
+        if policy.get("preview_arguments") and "preview_token" in entry["inputSchema"].get("properties", {}):
+            policy["fixed_arguments"] = {**policy["fixed_arguments"], "preview_token": None}
+            policy["preview_arguments"] = {**policy["preview_arguments"], "preview_token": None}
+            policy.update(preview_token_path="/preview_token", preview_token_argument="preview_token")
         if name != upstream:
             policy["upstream_tool"] = upstream
         result[name] = {"risk": risk, "description": description,

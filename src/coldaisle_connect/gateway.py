@@ -211,12 +211,27 @@ def verified_fields(rule, merged, observed):
     return out
 
 
+def compact(value, limit=400):
+    """Keep the small facts of a reply; name the bulky parts instead of repeating them."""
+    if isinstance(value, dict):
+        return {k: compact(v, limit) for k, v in value.items()}
+    if isinstance(value, (list, str)) and len(canonical(value)) > limit:
+        return f"[{len(value)} {'items' if isinstance(value, list) else 'characters'} omitted; use a read tool]"
+    return [compact(v, limit) for v in value] if isinstance(value, list) else value
+
+
 def brief(result, limit=1500):
-    """A write with nothing to read back: keep the provider's reply short; reads give the detail."""
-    text = "".join(block.text for block in result.content) or canonical(result.structuredContent)
-    if len(text) <= limit:
+    """A write with nothing to read back: the provider's reply without bulk. Reads give the detail."""
+    data = result_data(result)
+    if data is None:
+        data = "".join(block.text for block in result.content)
+    if len(canonical(data)) <= limit:
         return result
-    reply = {"reply_excerpt": text[:limit], "truncated": True}
+    reply = compact(data)
+    if len(canonical(reply)) > limit:
+        reply = {"reply_excerpt": canonical(reply)[:limit], "truncated": True}
+    elif not isinstance(reply, dict):
+        reply = {"reply": reply}
     return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(reply))], structuredContent=reply)
 
 
@@ -731,6 +746,8 @@ class Gateway:
                             # 39: only the fields this write set, not the whole object.
                             verified = {"verified": verified_fields(rule, merged, observed[0]),
                                         "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                            if rule.readback_arguments_from:
+                                verified["target"] = {k: resolve(merged, p) for k, p in rule.readback_arguments_from.items()}
                             result = types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(verified))],
                                                           structuredContent=verified)
                     elif op and state == "succeeded":

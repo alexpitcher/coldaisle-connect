@@ -1,5 +1,6 @@
 """Regressions seen from a hosted client: exact port undo, honest refusals, uncertain writes, short results."""
 import asyncio
+import json
 import unittest
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -7,7 +8,7 @@ from copy import deepcopy
 from mcp import types
 
 from coldaisle_connect.config import Config
-from coldaisle_connect.gateway import Gateway, rename
+from coldaisle_connect.gateway import Gateway, brief, rename
 from coldaisle_connect.policy import fingerprint
 from coldaisle_connect.profiles import propose
 
@@ -199,6 +200,16 @@ class ShortResultTests(Base):
         metrics = await self.call("connect__metrics", {})
         self.assertEqual(metrics["samples"], 1)
         self.assertLessEqual({"connect", "discover", "dispatch", "readback"}, set(metrics["stages"]))
+
+
+class UnverifiedReplyTests(unittest.TestCase):
+    def test_bulk_is_named_not_repeated(self):
+        raw = types.CallToolResult(content=[], structuredContent={"success": True,
+            "device": {"led": "off", "radio_table": [{"x": "y" * 100}] * 30, "note": "z" * 2000}})
+        short = brief(raw).structuredContent
+        self.assertEqual(short["device"]["led"], "off")
+        self.assertIn("30 items omitted", short["device"]["radio_table"])
+        self.assertLess(len(json.dumps(short)), 400)
 
 
 class DescriptionTests(unittest.TestCase):

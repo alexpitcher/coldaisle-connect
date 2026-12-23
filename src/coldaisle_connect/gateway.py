@@ -552,7 +552,7 @@ class Gateway:
         return {"tools": rows}
 
     async def find(self, query, scopes, subject):
-        found, sources, unavailable = [], [], []
+        found, sources, unavailable, stated = [], [], [], []
         for name, (_, _, rule) in self.routes.items():
             if not rule.correlate or not self.permitted(name, rule, scopes, subject):
                 continue
@@ -563,8 +563,14 @@ class Gateway:
                 continue
             sources.append(name)
             found += [{"source": name, **record} for record in correlate.records(data) if correlate.matches(record, query)]
+            stated += [{"source": name, **link} for link in correlate.links(data)]
+        now = time.time()
+        found = [{**record, "freshness": correlate.freshness(record, now)} for record in found]
+        macs = {correlate.normal_mac(record["mac"]) for record in found}
+        near = [link for link in stated if link["mac"] in macs or link["parent"] in macs]
         return {"query": query, "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "matches": found[:50], "truncated": len(found) > 50, "conflicts": correlate.conflicts(found),
+                "matches": found[:50], "truncated": len(found) > 50, "conflicts": correlate.conflicts(found) + correlate.link_conflicts(near),
+                "duplicates": correlate.duplicates(found), "links": near[:100],
                 "sources_read": sources, "sources_unavailable": unavailable}
 
     async def write_catalog(self, scopes, subject=None):

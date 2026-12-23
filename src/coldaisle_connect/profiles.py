@@ -135,6 +135,10 @@ OPEN_READBACK = {"update_wlan": ("list_wlans", "_id", "wlan_id", "/updates",
                  "rename_device": ("list_devices", "mac", "device_mac", "", ("name",))}
 
 
+CLIENT_NAME = {"readback_tool": "get_client_details", "readback_arguments_from": {"mac_address": "/mac_address"},
+               "readback_expect": {"/client/name": "/name"}}
+
+
 def _everything(provider, result, observed, org):
     """Owner's opt-in: every operation the provider advertises, on any object. Deletes stay two-step."""
     for upstream, entry in observed.items():
@@ -166,6 +170,8 @@ def _everything(provider, result, observed, org):
                             confirm_token_path="/token", confirm_token_argument="token")
         if fixed:
             rule["fixed_arguments"] = fixed
+        if provider == "unifi" and name == "rename_client" and "get_client_details" in result:
+            rule.update(CLIENT_NAME)
         if provider == "unifi-key" and name in OPEN_READBACK:
             tool, field, argument, root, fields = OPEN_READBACK[name]
             if tool in result:
@@ -358,7 +364,8 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
                 ("block_client", "unifi_block_client", "Block an approved client from the network"),
                 ("unblock_client", "unifi_unblock_client", "Unblock an approved client"),
                 ("rename_client", "unifi_rename_client", "Set the friendly name of an approved client")):
-            add(name, upstream, "write", text, **confirm, **only, **preview)
+            add(name, upstream, "write", text, **confirm, **only, **preview,
+                **(CLIENT_NAME if name == "rename_client" else {}))
 
     if not target:
         return

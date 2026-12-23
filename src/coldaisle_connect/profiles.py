@@ -79,7 +79,7 @@ def mist_radio_schema():
                                     "bandwidth": {"enum": [20, 40, 80]}})}}}}}}
 
 
-def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans=(), clients=(), port_profiles=(), reads=()):
+def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans=(), clients=(), port_profiles=(), reads=(), networks=()):
     if provider not in PINS and provider != "generic":
         raise ValueError("unknown provider")
     observed = {t["name"]: t for t in catalog}
@@ -115,7 +115,7 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans
         for name in reads:
             add(name, name, "read", (observed.get(name, {}).get("description") or name)[:500])
     elif provider == "unifi-key":
-        _unifi_key(add, target, ports, wlans, clients, port_profiles)
+        _unifi_key(add, observed, target, ports, wlans, clients, port_profiles, networks)
     elif provider == "mist":
         _mist(add, org, site, target, wlans)
     else:
@@ -195,7 +195,7 @@ def _ids(values, pattern, what):
     return values
 
 
-def _unifi_key(add, target, ports, wlans, clients, port_profiles):
+def _unifi_key(add, observed, target, ports, wlans, clients, port_profiles, networks):
     for name in UNIFI_KEY_READS:
         add(name, name, "read", name.replace("_", " ").capitalize())
     base = {"preview_arguments": {"dry_run": True}, "preview_expect": {"/dry_run": True}, "confirmation": "direct"}
@@ -210,15 +210,39 @@ def _unifi_key(add, target, ports, wlans, clients, port_profiles):
         return {"readback_tool": tool, "readback_select": {field: f"/{argument}"},
                 "readback_expect": {f"/{f}": f"{root}/{f}" for f in fields}}
 
+    ssid = {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"}
+    passphrase = {"type": "string", "minLength": 8, "maxLength": 63}
+    bands = {"enum": ["2g", "5g", "both"]}
+    networks = _ids(networks, OBJECT_ID, "network IDs")
+    if networks:
+        write("create_wlan",
+              "Create a guest-isolated WPA2 wireless network on an approved network. It broadcasts at once. "
+              "The password is write-only and is never returned",
+              {"security": "wpapsk", "wpa_mode": "wpa2", "is_guest": True},
+              allowed_arguments={"network_id": networks},
+              argument_schema={"type": "object", "required": ["name", "passphrase"], "properties": {
+                  "name": ssid, "passphrase": passphrase, "hide_ssid": {"type": "boolean"}, "wlan_band": bands,
+                  "ap_group_ids": {"type": ["array", "null"], "items": {"type": "string", "pattern": OBJECT_ID}}}},
+              readback_tool="list_wlans", readback_select={"name": "/name"},
+              readback_expect={f"/{k}": f"/{k}" for k in ("name", "hide_ssid", "wlan_band", "is_guest")})
+
     wlans = _ids(wlans, OBJECT_ID, "WLAN IDs")
     if wlans:
+        confirm = observed.get("confirm_destructive_action")
+        if confirm:
+            write("delete_wlan", "Delete an approved wireless network", risk="destructive",
+                  allowed_arguments={"wlan_id": wlans}, confirm_tool="confirm_destructive_action",
+                  confirm_schema_sha256=confirm["schema_sha256"], confirm_token_path="/token",
+                  confirm_token_argument="token")
         updates = {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
-            "enabled": {"type": "boolean"}, "hide_ssid": {"type": "boolean"},
-            "name": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9 ._-]*$"}}}
-        write("update_wlan", "Rename, enable, disable or hide an approved wireless network",
+            "enabled": {"type": "boolean"}, "hide_ssid": {"type": "boolean"}, "name": ssid,
+            "wlan_band": bands, "x_passphrase": passphrase}}
+        write("update_wlan", "Rename, enable, disable, hide, re-band or set the password of an approved "
+              "wireless network. The password (x_passphrase) is write-only and is never returned",
               allowed_arguments={"wlan_id": wlans},
               argument_schema={"type": "object", "required": ["updates"], "properties": {"updates": updates}},
-              **readback("list_wlans", "_id", "wlan_id", updates["properties"], "/updates"))
+              **readback("list_wlans", "_id", "wlan_id",
+                         [k for k in updates["properties"] if k != "x_passphrase"], "/updates"))
 
     clients = _ids(clients, MAC, "client MACs")
     if clients:

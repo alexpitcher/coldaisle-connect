@@ -138,6 +138,55 @@ class StringWrappedResultTests(unittest.TestCase):
             select({"result": rows["result"] * 2}, {"mac": "/device_mac"}, {"device_mac": "aa"})
 
 
+class SuppliedSecretTests(Base):
+    async def test_a_password_the_caller_sent_is_never_echoed(self):
+        from coldaisle_connect.gateway import hide, secrets
+        args = {"updates": {"x_passphrase": "correct horse battery", "name": "lab"}}
+        self.assertEqual(secrets(args), ["correct horse battery"])
+        echoed = types.CallToolResult(isError=True, content=[types.TextContent(type="text",
+            text="rejected value 'correct horse battery'")], structuredContent={"note": "correct horse battery"})
+        out = hide(echoed, secrets(args))
+        self.assertNotIn("horse", out.content[0].text + str(out.structuredContent))
+
+
+class ConfirmStepTests(Base):
+    async def test_queued_delete_runs_through_the_reviewed_confirm_tool(self):
+        queue = types.Tool(name="delete", description="Upstream", inputSchema={"type": "object",
+            "properties": {"id": {"type": "string"}}, "required": ["id"]},
+            annotations=types.ToolAnnotations(readOnlyHint=False))
+        confirm = types.Tool(name="confirm", description="Upstream", inputSchema={"type": "object",
+            "properties": {"token": {"type": "string"}}, "required": ["token"]},
+            annotations=types.ToolAnnotations(readOnlyHint=False))
+        calls = []
+
+        class Queue:
+            async def list_tools(self, cursor=None):
+                return types.ListToolsResult(tools=[queue, confirm])
+
+            async def call_tool(self, name, args):
+                calls.append((name, args))
+                reply = {"token": "one-time"} if name == "delete" else {"deleted": True}
+                return types.CallToolResult(content=[], structuredContent=reply)
+
+        @asynccontextmanager
+        async def connector(*args):
+            yield Queue()
+
+        data = config().model_dump()
+        data["destructive_enabled"] = True
+        data["backends"][0]["tools"] = {"delete": {"risk": "destructive", "description": "Delete",
+            "schema_sha256": fingerprint(queue), "confirm_tool": "confirm",
+            "confirm_schema_sha256": fingerprint(confirm), "confirm_token_path": "/token",
+            "confirm_token_argument": "token"}}
+        gateway = Gateway(Config.model_validate(data), connector)
+        self.addAsyncCleanup(gateway.shutdown)
+        self.assertNotIn("lab__confirm", [t.name for t in await gateway.list_tools(SCOPES)])
+        plan = await gateway.call("connect__plan", {"tool": "lab__delete", "arguments": {"id": "a"}}, SCOPES, "operator")
+        done = await gateway.apply(plan["operation_id"], "lab__delete", {"id": "a"}, SCOPES, "operator")
+        self.assertFalse(done.isError)
+        self.assertEqual(calls, [("delete", {"id": "a"}), ("confirm", {"token": "one-time"})])
+
+
 class ErrorDetailTests(unittest.TestCase):
     def error(self, text, risk="write"):
         rule = Rule(risk=risk, description="d", schema_sha256="0" * 64)

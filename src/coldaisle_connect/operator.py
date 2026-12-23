@@ -123,7 +123,8 @@ def main():
     profile.add_argument("--org"); profile.add_argument("--site"); profile.add_argument("--target")
     profile.add_argument("--port",type=int,action="append",default=[],help="Approved spare switch port (repeatable)")
     for flag, text in (("--wlan", "Approved WLAN ID"), ("--client", "Approved client MAC"),
-                       ("--port-profile", "Switch port profile ID that may be assigned")):
+                       ("--port-profile", "Switch port profile ID that may be assigned"),
+                       ("--network", "Network ID a new WLAN may use")):
         profile.add_argument(flag, action="append", default=[], help=f"{text} (repeatable)")
     d = commands.add_parser("doctor",help="Validate configuration and compare upstream tool contracts")
     d.add_argument("--config",required=True)
@@ -151,7 +152,7 @@ def main():
             config = load(ns.config)
             backend = next(b for b in config.backends if b.namespace == ns.backend)
             observed = asyncio.run(inspect_backend(backend))
-            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read) if ns.action=="profile" else observed)
+            print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read,ns.network) if ns.action=="profile" else observed)
             return 0
         if ns.action == "smoke":
             data = asyncio.run(smoke(ns.url, os.environ.get(ns.token_env)))

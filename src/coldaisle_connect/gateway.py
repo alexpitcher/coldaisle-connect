@@ -152,6 +152,32 @@ def upstream_error(result):
     return "Upstream reported failure: " + scrub(text)[:8000]
 
 
+def secrets(value, secret=False):
+    """Secret strings a caller supplied, so they are never echoed back under any field name."""
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in secrets(v, secret or bool(SENSITIVE.search(k)))]
+    if isinstance(value, list):
+        return [s for v in value for s in secrets(v, secret)]
+    return [value] if secret and isinstance(value, str) and len(value) >= 6 else []
+
+
+def hide(result, values):
+    if not values:
+        return result
+    def clean(item):
+        if isinstance(item, str):
+            for value in values:
+                item = item.replace(value, "[REDACTED]")
+            return item
+        if isinstance(item, dict):
+            return {clean(k): clean(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        return item
+    return types.CallToolResult(isError=result.isError, structuredContent=clean(result.structuredContent),
+        content=[types.TextContent(type="text", text=clean(block.text)) for block in result.content])
+
+
 def lookup_path(data, path):
     try:
         return True, resolve(data, path)
@@ -538,6 +564,8 @@ class Gateway:
                         changes = await self.current(session,backend,rule,merged)
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
+                    if rule.confirm_tool and not raw.isError:
+                        raw = await self.confirm(session,rule,result_data(raw))
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
                         raw = types.CallToolResult(isError=True, content=raw.content,
                                                    structuredContent=raw.structuredContent)
@@ -545,7 +573,7 @@ class Gateway:
                     if isinstance(data,dict) and (data.get("success") is False or data.get("error") is True):
                         raw = types.CallToolResult(isError=True, content=raw.content,
                                                    structuredContent=raw.structuredContent)
-                    result = sanitize(raw,rule)
+                    result = hide(sanitize(raw,rule),secrets(merged))
                     state = "succeeded" if not result.isError else "unknown" if op else "failed"
                     note = "Upstream returned success" if state == "succeeded" else "Upstream outcome not established"
                     if op and state == "succeeded" and rule.readback_tool:
@@ -578,6 +606,14 @@ class Gateway:
                  content=[types.TextContent(type="text",text=json.dumps(status))]+result.content,
                  structuredContent={"operation":status,"result":result.structuredContent})
         return result
+
+    async def confirm(self,session,rule,pending):
+        tool = next((t for t in await all_tools(session) if t.name == rule.confirm_tool), None)
+        if tool is None or fingerprint(tool) != rule.confirm_schema_sha256:
+            raise ValueError("confirm tool or fingerprint mismatch")
+        arguments = {rule.confirm_token_argument: resolve(pending,rule.confirm_token_path)}
+        jsonschema.validate(arguments,tool.inputSchema)
+        return await session.call_tool(tool.name,arguments)
 
     async def read_state(self,session,backend,rule,merged):
         r = backend.tools[rule.readback_tool]

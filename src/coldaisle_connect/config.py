@@ -32,6 +32,11 @@ class Rule(Strict):
     preview_token_argument: str | None = None
     output_paths: list[str] = Field(default_factory=list)
     output_max_bytes: int = Field(default=128_000, ge=128, le=1_000_000)
+    # Some providers queue a destructive change and run it only when a second tool gets their token.
+    confirm_tool: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    confirm_schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    confirm_token_path: str | None = None
+    confirm_token_argument: str | None = None
     readback_tool: str | None = None
     readback_arguments: dict[str, object] = Field(default_factory=dict)
     readback_arguments_from: dict[str, str] = Field(default_factory=dict)
@@ -62,6 +67,10 @@ class Rule(Strict):
             raise ValueError("preview token argument must be operator controlled")
         for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.readback_select.values(), *self.success_expect, *self.preview_expect]:
             pointer_parts(path)
+        if self.confirm_tool:
+            if self.risk == "read" or not (self.confirm_schema_sha256 and self.confirm_token_path and self.confirm_token_argument):
+                raise ValueError("a confirm step needs a reviewed fingerprint, token pointer and argument")
+            pointer_parts(self.confirm_token_path)
         if self.readback_items:
             pointer_parts(self.readback_items)
             if not self.readback_select:

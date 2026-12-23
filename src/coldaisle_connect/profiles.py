@@ -131,7 +131,9 @@ def propose(provider, catalog, org=None, target=None, site=None, ports=(), wlans
 DISPATCHERS = re.compile(r"execute|batch|tool_index|load_tools|confirm_destructive_action")
 # Writes worth reading back even when any object may be targeted.
 OPEN_READBACK = {"update_wlan": ("list_wlans", "_id", "wlan_id", "/updates",
-                                 ("enabled", "hide_ssid", "name", "wlan_band")),
+                                 ("enabled", "hide_ssid", "name", "wlan_band", "security", "wpa_mode", "pmf_mode",
+                                  "fast_roaming_enabled", "bss_transition", "uapsd_enabled", "networkconf_id",
+                                  "ap_group_ids", "ap_group_mode")),
                  "rename_device": ("list_devices", "mac", "device_mac", "", ("name",))}
 
 

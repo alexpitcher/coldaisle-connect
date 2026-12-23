@@ -421,7 +421,7 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
     add("reboot_device", "unifi_reboot_device", "destructive", "Reboot the approved device",
         fixed_arguments=pinned, **{**preview, "confirmation": "plan"})
     add("set_ap_radio", "unifi_update_device_radio", "write", "Change channel, width or power on one radio of the approved AP",
-        fixed_arguments=pinned, argument_schema={"type": "object", "properties": {
+        radio_tool="get_device_radio", fixed_arguments=pinned, argument_schema={"type": "object", "properties": {
             "radio": {"enum": ["ng", "na", "6e"]}, "tx_power_mode": {"enum": ["auto", "high", "medium", "low", "custom", None]}},
             "not": {"anyOf": [{"required": [k]} for k in ("vwire_enabled", "antenna_gain", "antenna_id",
                                                           "min_rssi_enabled", "min_rssi", "sens_level_enabled", "sens_level")]}},

@@ -121,6 +121,20 @@ Run it with `STUB_MODE=false` (by default it answers from a built-in simulator a
 
 Install a pinned commit. Before upgrading, record the running commit and keep the configuration. After upgrading run `doctor` and `smoke`; if either fails, reinstall the previous commit. A new provider version can change contract fingerprints, so regenerate and review rules together with it. The launcher for UniFi API-key writes refuses untested library versions. It allows single-device settings only: WLAN, client, locate, reboot and power-cycle writes are refused with an API key and need either the `unifi-key` provider below or a dedicated local controller account.
 
+Staged release, stopping at the first failure:
+
+1. CI passes on the commit, including the live-service jobs.
+2. Note the running commit and `connectctl`/config backup, then install the new commit.
+3. `doctor`, then `smoke` locally. A changed tool schema shows here as a disabled tool; review it and regenerate.
+4. `writes off`, check reads, `writes on`.
+5. From the hosted client, on a disposable target and with the owner's agreement: list tools; one read;
+   one write and its undo; a denied write; refresh the connector after a schema change; disconnect and
+   reconnect; let the sign-in expire and sign in again; ask for the status of an earlier operation.
+6. Record local and hosted results separately. A local pass is not a hosted pass.
+
+To roll back, install the previous commit and its saved configuration, then repeat steps 3 and 4. The
+operation ledger is kept, so an interrupted write stays `unknown` and is not sent again.
+
 ## Operating without the cloud path
 
 On the gateway host, `local` mode needs no access token, identity provider or tunnel. It applies the same policies and needs `--yes` for anything that changes equipment:

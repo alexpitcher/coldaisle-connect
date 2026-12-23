@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible MCP policy gateway for existing infrastructure MCP servers. Connect an authenticated cloud agent to your network tools without reproducing vendor APIs or publishing management interfaces.
 
-**Status: working, partly validated live.** Live through the gateway: Mist device reads and AP name, radio and LED writes; UniFi reads, AP name, LED and 2.4 GHz power writes and a switch port description; UniFi rename with read-back and undo, and locate, through the API-key provider (`--provider unifi-key`); read discovery from hosted ChatGPT through a private tunnel with OAuth. **Not yet validated live:** writes from hosted ChatGPT, Codex, and the newer WLAN, client, locate, reboot, port power-cycle and Mist WLAN operations, which are checked against the pinned provider contracts only. Verify on isolated targets first.
+**Status: working, partly validated live.** Live through the gateway: Mist AP, locate and WLAN lifecycle; UniFi AP, switch port, WLAN and client changes with read-back and undo; NetBox, LibreNMS and Proxmox reads; read discovery from hosted ChatGPT through a private tunnel with OAuth. **Not yet validated:** writes from hosted ChatGPT or Codex, reboot and power-cycle on equipment, and a live backup and restore rehearsal. The [capability matrix](docs/capabilities.md) says what each provider does and how it was checked.
 
 ## Architecture
 
@@ -91,8 +91,7 @@ Use `coldaisle-operator inspect`, `profile`, and `doctor` for upstream contract 
 
 ## Remaining live validation
 
-- Writes from hosted ChatGPT and Codex, and the newer operations listed under Status.
-- Mobile clients, sign-in expiry and re-authorization.
-- Provider integrations beyond Mist and UniFi. Any reviewed MCP server can be admitted read-only today (`--provider generic`); writes need a curated rule.
+- Writes from hosted ChatGPT and Codex, mobile clients, and sign-in expiry and re-authorization. See the [release checklist](docs/deployment.md#releases-and-rollback).
+- Reboot, port power-cycle and backup/restore rehearsal on disposable equipment.
 
 No personal infrastructure configuration belongs in this repository. Examples use fictional hosts and identifiers.

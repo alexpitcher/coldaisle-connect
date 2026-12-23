@@ -37,6 +37,14 @@ class Rule(Strict):
     confirm_schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     confirm_token_path: str | None = None
     confirm_token_argument: str | None = None
+    # For exact undo: was there an explicit setting before the write? If not, restoring values is not
+    # enough and restore_tool removes what the write created.
+    prior_tool: str | None = None
+    prior_arguments_from: dict[str, str] = Field(default_factory=dict)
+    prior_items: str | None = None
+    prior_select: dict[str, str] = Field(default_factory=dict)
+    restore_tool: str | None = None
+    restore_arguments: dict[str, object] = Field(default_factory=dict)
     readback_tool: str | None = None
     readback_arguments: dict[str, object] = Field(default_factory=dict)
     readback_arguments_from: dict[str, str] = Field(default_factory=dict)
@@ -71,6 +79,11 @@ class Rule(Strict):
             if self.risk == "read" or not (self.confirm_schema_sha256 and self.confirm_token_path and self.confirm_token_argument):
                 raise ValueError("a confirm step needs a reviewed fingerprint, token pointer and argument")
             pointer_parts(self.confirm_token_path)
+        if self.prior_tool:
+            if not (self.prior_items and self.prior_select and self.restore_tool):
+                raise ValueError("a prior-state check needs a list pointer, a selector and a restore tool")
+            for path in [self.prior_items, *self.prior_select.values(), *self.prior_arguments_from.values()]:
+                pointer_parts(path)
         if self.readback_items:
             pointer_parts(self.readback_items)
             if not self.readback_select:
@@ -172,6 +185,7 @@ class Config(Strict):
     destructive_enabled: bool = False
     timeout_seconds: int = Field(default=30, ge=1, le=90)
     ledger_path: str = "operations.local.db"
+    write_wait_seconds: float = Field(default=20, ge=0, le=60)  # then answer "running" and finish in the background
     plan_ttl_seconds: int = Field(default=300, ge=10, le=3600)
     max_background_operations: int = Field(default=4, ge=1, le=20)
 
@@ -188,6 +202,11 @@ class Config(Strict):
             raise ValueError("connect is a reserved namespace")
         for b in self.backends:
             for rule in b.tools.values():
+                if rule.prior_tool is not None:
+                    if b.tools.get(rule.prior_tool) is None or b.tools[rule.prior_tool].risk != "read":
+                        raise ValueError("prior_tool must reference a configured read tool on the same backend")
+                    if rule.restore_tool not in b.tools:
+                        raise ValueError("restore_tool must be configured on the same backend")
                 if rule.readback_tool is not None:
                     target = b.tools.get(rule.readback_tool)
                     if not target or target.risk != "read":

@@ -64,6 +64,20 @@ See [deployment and provider selection](docs/deployment.md) and [security bounda
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
+## Add a provider
+
+`examples/reference_provider.py` is a complete synthetic one; `tests/test_reference_provider.py`
+runs its whole lifecycle through the gateway.
+
+1. Run the upstream MCP server on loopback, at a pinned release, with its own scoped credential.
+2. List what it offers: `coldaisle-connect-operator inspect --config config.json --backend NAME`.
+3. Generate policy: `coldaisle-connect-operator profile --provider generic --read TOOL ...` for chosen
+   reads, or add `--everything` to admit every operation (deletes then need a plan and apply).
+4. For diffs, verification and undo on a write, set `readback_tool`, `readback_arguments_from` and
+   `readback_expect` on its rule.
+5. Check it: `coldaisle-connect-operator doctor --config config.json`. Run it again before and after
+   every upgrade; a changed contract is reported and the tool is refused until reviewed.
+
 ## Operator CLI
 
 Use `coldaisle-operator inspect`, `profile`, and `doctor` for upstream contract discovery and review. The CLI also supports authenticated `list`, `call`, `plan`, `apply`, `status`, and `operations` using the same MCP interface as cloud clients. See the deployment guide for pinned candidate packages and example commands.

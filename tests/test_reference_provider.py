@@ -64,6 +64,29 @@ class ReferenceProviderTests(unittest.IsolatedAsyncioTestCase):
         found = await gateway.call("connect__find", {"query": "02-00-00-00-00-01"}, SCOPES, "operator")
         self.assertEqual([(m["source"], m["name"]) for m in found["matches"]], [("ref__list_widgets", "first")])
 
+    async def test_full_lifecycle_with_every_operation_admitted(self):
+        base = await self.config()
+        base.backends[0].tools = {}
+        observed = await inspect_backend(base.backends[0])
+        data = (await self.config()).model_dump()
+        data["destructive_enabled"] = True
+        data["backends"][0]["tools"] = propose("generic", observed, everything=True)["tools"]
+        gateway = Gateway(Config.model_validate(data))
+        self.addAsyncCleanup(gateway.shutdown)
+        scopes = [*SCOPES, "connect.destructive"]
+
+        async def call(name, args):
+            return await gateway.call(name, args, scopes, "operator")
+
+        self.assertFalse((await call("ref__create_widget", {"id": "w2", "name": "new"})).isError)
+        self.assertFalse((await call("ref__set_widget", {"id": "w2", "enabled": True})).isError)
+        self.assertTrue((await call("ref__get_widget", {"id": "w2"})).structuredContent["widget"]["enabled"])
+        self.assertTrue((await call("ref__delete_widget", {"id": "w2"})).isError, "a delete must be planned")
+        plan = await call("connect__plan", {"tool": "ref__delete_widget", "arguments": {"id": "w2"}})
+        done = await gateway.apply(plan["operation_id"], "ref__delete_widget", {"id": "w2"}, scopes, "operator")
+        self.assertFalse(done.isError)
+        self.assertTrue((await call("ref__get_widget", {"id": "w2"})).isError)
+
     async def test_doctor_detects_an_incompatible_upgrade(self):
         config = await self.config()
         self.assertEqual((await doctor(config))["backends"][0]["status"], "ok")

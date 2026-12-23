@@ -12,6 +12,7 @@ import time
 from collections import deque
 from fnmatch import fnmatchcase
 from contextlib import asynccontextmanager
+from pathlib import Path
 from copy import deepcopy
 
 import httpx
@@ -372,6 +373,7 @@ class Gateway:
         self.tasks = set()
         self.timings = deque(maxlen=2000)
         self.locks = {}
+        self.paused = False
         self.routes = {f"{b.namespace}__{name}": (b, name, rule)
                        for b in configuration.backends for name, rule in b.tools.items()}
 
@@ -385,7 +387,7 @@ class Gateway:
             return "not_granted"
         if rule.risk == "read":
             return None
-        if not self.config.writes_enabled:
+        if not self.config.writes_enabled or self.writes_off():
             return "writes_disabled"
         if a.write_scope not in scopes:
             return "missing_write_scope"
@@ -407,6 +409,24 @@ class Gateway:
         hint = f" The same operation is available as: {', '.join(sorted(similar)[:5])}." if similar else ""
         return ("Tool not permitted: it is not in this server's current tool list. Refresh the tool list "
                 "(reconnect the connector) if you saw it there." + hint)
+
+    def writes_marker(self):
+        path = self.config.ledger_path
+        return None if path == ":memory:" else Path(f"{path}.writes-off")
+
+    def writes_off(self):
+        """An operator's switch, honoured by the service and the local tools alike."""
+        marker = self.writes_marker()
+        return self.paused or bool(marker and marker.exists())
+
+    def set_writes_off(self, off):
+        self.paused = off
+        marker = self.writes_marker()
+        if marker:
+            if off:
+                marker.touch(mode=0o644)
+            else:
+                marker.unlink(missing_ok=True)
 
     def permitted(self, name, rule, scopes, subject=None):
         return self.denial(name, rule, scopes, subject) is None

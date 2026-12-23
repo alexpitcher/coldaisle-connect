@@ -95,3 +95,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: systemd-analyze verify --man=no deploy/*.service 2>&1 | tee /tmp/verify.log; ! grep -E 'Unknown|Invalid|Failed to parse' /tmp/verify.log
+  live-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [monitoring, services, home, dns, jenkins, nextcloud]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install .
+      - run: python scripts/integration.py ${{ matrix.service }}

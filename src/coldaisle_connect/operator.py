@@ -129,6 +129,8 @@ def main():
         profile.add_argument(flag, action="append", default=[], help=f"{text} (repeatable)")
     d = commands.add_parser("doctor",help="Validate configuration and compare upstream tool contracts")
     d.add_argument("--config",required=True)
+    con = commands.add_parser("console",help="Browser console on loopback, for a person on the gateway host")
+    con.add_argument("--config",required=True); con.add_argument("--port",type=int,default=8770)
     sm = commands.add_parser("smoke",help="Read-only checks of a running gateway")
     sm.add_argument("--url",default="http://127.0.0.1:8765/mcp")
     sm.add_argument("--token-env",default="CONNECT_ACCESS_TOKEN")
@@ -154,6 +156,10 @@ def main():
             backend = next(b for b in config.backends if b.namespace == ns.backend)
             observed = asyncio.run(inspect_backend(backend))
             print_json(propose(ns.provider,observed,ns.org,ns.target,ns.site,ns.port,ns.wlan,ns.client,ns.port_profile,ns.read,ns.network,ns.everything) if ns.action=="profile" else observed)
+            return 0
+        if ns.action == "console":
+            from . import console
+            console.run(ns.config, ns.port)
             return 0
         if ns.action == "smoke":
             data = asyncio.run(smoke(ns.url, os.environ.get(ns.token_env)))

@@ -53,8 +53,10 @@ def structured(result):
     return content
 
 
-def select(data, selectors, arguments):
+def select(data, selectors, arguments, items_at=None):
     """Pick the one item of a list reply that belongs to the object being changed."""
+    if items_at:
+        data = resolve(data, items_at)
     if not selectors:
         return data
     items = data.get("result") if isinstance(data, dict) else data
@@ -70,9 +72,7 @@ def select(data, selectors, arguments):
 
 def sanitize(result: types.CallToolResult, rule: Rule) -> types.CallToolResult:
     if result.isError:
-        if rule.risk == "read":
-            return failure(upstream_error(result))
-        return failure("Upstream reported failure; inspect private backend logs.")
+        return failure(upstream_error(result))
     if result.structuredContent is not None:
         data = redact(project(structured(result), rule.output_paths))
         payload = json.dumps(data)
@@ -108,9 +108,6 @@ def result_data(result):
     return None
 
 
-TOKENISH = re.compile(r"[A-Za-z0-9+/_=-]{32,}")
-
-
 def explain(error):
     """Name the field that failed validation, without echoing supplied or upstream values."""
     # The upstream client's task groups wrap errors raised inside a session.
@@ -125,12 +122,34 @@ def explain(error):
     return f" Field {where} failed the '{error.validator}' rule."
 
 
+# Secret values that can appear in free-text errors. Identifiers such as UUIDs and MACs are kept:
+# an agent needs them to correct its request.
+SECRET_TEXT = re.compile(
+    r"(?i)((?:password|passphrase|secret|token|api[_-]?key|psk|authorization|cookie)[\"']?\s*[=:]\s*[\"']?"
+    r"(?:(?:bearer|basic)\s+)?|bearer\s+|basic\s+"
+    r"|(?:password|passphrase|psk)\s+(?!(?:is|was|for|of|field|must|should|required|missing|invalid|not|too)\b))"
+    r"([^\s\"',;&}]+)")
+OPAQUE = re.compile(r"[A-Za-z0-9+_=-]{32,}")
+UUID_TEXT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def scrub(text):
+    if "PRIVATE KEY-----" in text:
+        return "[REDACTED]"
+    text = SECRET_TEXT.sub(lambda m: m.group(1) + "[REDACTED]", text)
+    return OPAQUE.sub(lambda m: m.group(0) if UUID_TEXT.fullmatch(m.group(0)) else "[REDACTED]", text)
+
+
 def upstream_error(result):
-    """A short, scrubbed provider message so a caller can correct a read request."""
-    text = " ".join(block.text for block in result.content if isinstance(block, types.TextContent))
-    if not text or SENSITIVE.search(text):
-        return "Upstream reported failure; inspect private backend logs."
-    return "Upstream reported failure: " + TOKENISH.sub("[REDACTED]", " ".join(text.split()))[:400]
+    """The provider's own error, as fully as possible, so the caller can diagnose and correct."""
+    text = ""
+    if result.structuredContent is not None:
+        text = json.dumps(redact(structured(result)))
+    else:
+        text = " ".join(block.text for block in result.content if isinstance(block, types.TextContent))
+    if not text:
+        return "Upstream reported failure without detail."
+    return "Upstream reported failure: " + scrub(text)[:8000]
 
 
 def lookup_path(data, path):
@@ -143,7 +162,7 @@ def lookup_path(data, path):
 def put_path(data, path, value):
     parts = pointer_parts(path)
     for part in parts[:-1]:
-        data = data[part]
+        data = data[int(part)] if isinstance(data, list) else data[part]
     data[parts[-1]] = value
 
 
@@ -520,10 +539,12 @@ class Gateway:
                     sent = True
                     raw = await session.call_tool(tool.name,merged)
                     if not raw.isError and rule.success_expect and not matches(result_data(raw),rule.success_expect):
-                        raw = failure("Upstream operation did not satisfy expected success condition.")
+                        raw = types.CallToolResult(isError=True, content=raw.content,
+                                                   structuredContent=raw.structuredContent)
                     data = result_data(raw)
                     if isinstance(data,dict) and (data.get("success") is False or data.get("error") is True):
-                        raw = failure("Upstream returned an unsuccessful result.")
+                        raw = types.CallToolResult(isError=True, content=raw.content,
+                                                   structuredContent=raw.structuredContent)
                     result = sanitize(raw,rule)
                     state = "succeeded" if not result.isError else "unknown" if op else "failed"
                     note = "Upstream returned success" if state == "succeeded" else "Upstream outcome not established"
@@ -570,7 +591,7 @@ class Gateway:
             return None
         try:
             _, actual = await self.read_state(session,backend,rule,merged)
-            observed = None if actual.isError else select(result_data(actual),rule.readback_select,merged)
+            observed = None if actual.isError else select(result_data(actual),rule.readback_select,merged,rule.readback_items)
         except Exception:
             observed = None
         return describe_changes(rule,merged,observed)
@@ -581,7 +602,7 @@ class Gateway:
             if actual.isError:
                 return None
             if rule.readback_select:
-                item = select(result_data(actual),rule.readback_select,merged)
+                item = select(result_data(actual),rule.readback_select,merged,rule.readback_items)
                 actual = types.CallToolResult(content=[types.TextContent(type="text",text=json.dumps(item))],
                                               structuredContent=item)
             compared = False

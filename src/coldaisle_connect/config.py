@@ -37,6 +37,7 @@ class Rule(Strict):
     readback_arguments_from: dict[str, str] = Field(default_factory=dict)
     readback_expect: dict[str, str] = Field(default_factory=dict)
     readback_select: dict[str, str] = Field(default_factory=dict)  # list replies: item field -> argument pointer
+    readback_items: str | None = None  # where the list sits inside the reply
 
     @model_validator(mode="after")
     def check_constraints(self):
@@ -61,6 +62,10 @@ class Rule(Strict):
             raise ValueError("preview token argument must be operator controlled")
         for path in [*self.nested_allowlist, *self.output_paths, *self.readback_arguments_from.values(), *self.readback_expect, *self.readback_expect.values(), *self.readback_select.values(), *self.success_expect, *self.preview_expect]:
             pointer_parts(path)
+        if self.readback_items:
+            pointer_parts(self.readback_items)
+            if not self.readback_select:
+                raise ValueError("readback_items requires readback_select")
         if self.readback_arguments.keys() & self.readback_arguments_from.keys():
             raise ValueError("readback argument sources overlap")
         if not self.readback_tool and (self.readback_arguments or self.readback_arguments_from or self.readback_expect or self.readback_select):

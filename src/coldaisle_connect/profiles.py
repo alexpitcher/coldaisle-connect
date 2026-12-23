@@ -309,7 +309,16 @@ def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
             "Set the description, PoE mode or approved port profile of an approved spare switch port",
             fixed_arguments=pinned, argument_schema={"type": "object", "required": ["port_overrides"],
                 "properties": {"port_overrides": {"type": "array", "minItems": 1, "maxItems": 1, "items": override}},
-                "not": {"required": ["remove_port_idxs"]}}, **preview)
+                "not": {"required": ["remove_port_idxs"]}},
+            readback_tool="get_port_stats", readback_arguments_from={"mac_address": "/mac_address"},
+            readback_items="/details/port_table", readback_select={"port_idx": "/port_overrides/0/port_idx"},
+            readback_expect={f"/{k}": f"/port_overrides/0/{k}" for k in ("poe_mode", "name")}, **preview)
+        add("reset_spare_port", "unifi_set_switch_port_profile", "write",
+            "Return one approved spare switch port to its default settings. port_overrides must be empty",
+            fixed_arguments=pinned, argument_schema={"type": "object", "required": ["port_overrides", "remove_port_idxs"],
+                "properties": {"port_overrides": {"type": "array", "maxItems": 0},
+                               "remove_port_idxs": {"type": "array", "minItems": 1, "maxItems": 1,
+                                                    "items": {"enum": ports}}}}, **preview)
         add("power_cycle_port", "unifi_power_cycle_port", "write", "Power cycle PoE on an approved spare switch port",
             fixed_arguments=pinned, allowed_arguments={"port_idx": ports}, **preview)
         return

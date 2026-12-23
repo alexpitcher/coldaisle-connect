@@ -213,6 +213,15 @@ class EverythingTests(unittest.TestCase):
         self.assertNotIn("delete_thing", propose("unifi-key", self.catalog())["tools"])
 
 
+class BackendUrlTests(unittest.TestCase):
+    def test_local_feature_flags_are_allowed_but_credentials_are_not(self):
+        from coldaisle_connect.config import Backend
+        Backend(namespace="a", url="http://127.0.0.1:8000/mcp?experimental=true", tools={})
+        for url in ("http://127.0.0.1:8000/mcp?api_key=x", "https://mcp.example.invalid/mcp?experimental=true"):
+            with self.assertRaises(ValueError):
+                Backend(namespace="a", url=url, tools={})
+
+
 class ErrorDetailTests(unittest.TestCase):
     def error(self, text, risk="write"):
         rule = Rule(risk=risk, description="d", schema_sha256="0" * 64)

@@ -96,8 +96,12 @@ class Backend(Strict):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value):
+        import re
         parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        # Some local providers select a tool set with a query flag. Never let a credential travel in one.
+        flags = parsed.query and (parsed.hostname not in {"127.0.0.1", "::1", "localhost"}
+                                  or re.search(r"token|key|secret|pass|auth|sig|cred", parsed.query, re.I))
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or flags or parsed.fragment:
             raise ValueError("use a fixed HTTP(S) MCP endpoint without credentials, query or fragment")
         if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("non-loopback backends require HTTPS")

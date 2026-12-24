@@ -42,3 +42,10 @@ samples where the switch reports counters), native and tagged VLANs by name, LLD
 connection, clients the controller places there, adopted devices whose uplink is this port (flagging a
 disagreeing link speed) and pending devices. The forwarding table and spanning-tree state are not
 reported by the pinned providers, so the view says unsupported. Some switch models report no totals.
+
+## Targets and generic actions
+
+`connect__targets` lists what the operator's rules pin: an instance, a device or a port, each with a
+stable ID and the instance's `label`. With a `target_id` it returns the actions, their argument schemas
+and why any are unavailable. `connect__act` runs one of them under the same rules as the named tool.
+Anything with no rule is not exposed in that deployment. Ungranted targets and actions are not described.

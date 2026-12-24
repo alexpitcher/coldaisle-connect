@@ -23,7 +23,7 @@ from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
-from . import portview
+from . import portview, targets
 from .refused import MARK
 from .summaries import with_attachment
 
@@ -547,6 +547,12 @@ class Gateway:
                 spec("connect__scheduled","List your scheduled writes and how they ended",{},[],True),
                 spec("connect__cancel_scheduled","Cancel a scheduled write that has not started",{"id":string},["id"],False),
             ]
+        result.append(spec("connect__targets",
+            "Approved targets (instances, devices, ports) with stable IDs; pass target_id for its actions and arguments",
+            {"query":{"type":"string","maxLength":64},"target_id":string},[],True))
+        result.append(spec("connect__act",
+            "Run one action on an approved target, under the same rules as the tool it stands for",
+            {"target_id":string,"action":string,"arguments":args},["target_id","action"],False))
         if any(n.endswith("__get_port_stats") and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
             result.append(spec("connect__wired_port",
                 "Read-only evidence about one switch port: link, byte rates, LLDP, clients last seen there, "
@@ -711,6 +717,59 @@ class Gateway:
                 found.setdefault(upstream if upstream.startswith(prefix) else prefix + upstream, name)
         found.update({rule.upstream_tool or n: f"{backend.namespace}__{n}" for n, rule in backend.tools.items()})
         return found
+
+    async def target_list(self, args, scopes, subject):
+        """Targets this caller has at least one grant on. Ungranted ones are not described at all."""
+        found = targets.inventory(self.config.backends)
+        wanted = args.get("target_id")
+        if wanted and wanted not in found:
+            return failure("Unknown target.")
+        out = []
+        for key, entry in found.items():
+            if wanted and key != wanted:
+                continue
+            actions = []
+            for action, name in entry["actions"].items():
+                rule = self.routes[name][2]
+                reason = self.denial(name, rule, scopes, subject)
+                if reason != "not_granted":
+                    actions.append({"action": action, "risk": rule.risk, "available": reason is None,
+                                    "needs_plan": rule.risk != "read" and rule.confirmation == "plan",
+                                    **({"reason": reason} if reason else {})})
+            if not actions:
+                continue
+            text = canonical([entry["label"], entry["identity"], [a["action"] for a in actions]]).lower()
+            if args.get("query", "").lower() not in text:
+                continue
+            row = {"target_id": key, "instance": entry["instance"], "label": entry["label"], "identity": entry["identity"]}
+            if wanted:
+                for action in actions:
+                    action.update(await self.action_schema(entry["actions"][action["action"]]) if action["available"] else {})
+                row["actions"] = actions
+            else:
+                row["actions"] = len(actions)
+            out.append(row)
+        if wanted and not out:
+            return failure("Unknown target.")
+        return {"targets": out[:200], "truncated": len(out) > 200}
+
+    async def action_schema(self, name):
+        backend, original, rule = self.routes[name]
+        try:
+            async with asyncio.timeout(self.config.timeout_seconds):
+                async with self.connector(backend, self.config.timeout_seconds) as session:
+                    tool = await self.lookup(session, original, rule)
+                    return {"description": rule.description, "arguments": self.schema(tool, rule)}
+        except Exception:
+            return {"available": False, "reason": "provider_unreachable_or_changed"}
+
+    async def act(self, args, scopes, subject):
+        entry = targets.inventory(self.config.backends).get(args["target_id"])
+        name = entry and entry["actions"].get(args["action"])
+        # The same answer for an unknown target, an unknown action and one never granted.
+        if not name or self.denial(name, self.routes[name][2], scopes, subject) == "not_granted":
+            return failure("Unknown target or action.")
+        return await self.call(name, args.get("arguments", {}), scopes, subject)
 
     async def write_catalog(self, scopes, subject=None):
         catalog = []
@@ -879,6 +938,10 @@ class Gateway:
                     return await self.write_catalog(scopes, subject)
                 if name == "connect__find":
                     return await self.find(args["query"],scopes,subject)
+                if name == "connect__targets":
+                    return await self.target_list(args, scopes, subject)
+                if name == "connect__act":
+                    return await self.act(args, scopes, subject)
                 if name == "connect__wired_port":
                     return await self.wired_port(args["switch_mac"], args["port"], args.get("sample_seconds", 0), scopes, subject)
                 if name == "connect__reconcile":

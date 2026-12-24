@@ -96,3 +96,7 @@ class PortFactTests(unittest.TestCase):
         self.assertTrue(portview.uplink_conflict({"speed": 100}, 1000)["conflict"])
         self.assertFalse(portview.uplink_conflict({"speed": 1000}, 1000)["conflict"])
         self.assertEqual(portview.uplink_conflict({}, 1000), {"device_speed": "unknown"})
+
+    def test_a_down_link_reports_down_without_inventing_a_neighbour(self):
+        self.assertEqual(portview.find_port({"details": {"port_table": [{"port_idx": 3, "up": False}]}}, 3)["up"], False)
+        self.assertEqual(portview.neighbours({"details": {"lldp_table": []}}, 3), [])

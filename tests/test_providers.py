@@ -182,7 +182,7 @@ class InventoryTests(Upstream):
         self.assertTrue((await inventory.run("publish_record", {**args, "apply": True}))["verified"])
         with self.assertRaises(ValueError):
             await inventory.run("set_record_state", {"name": "www.lab.example", "zone": "lab.example", "enabled": False})
-        self.assertNotIn("delete", " ".join(t.name for t in inventory.tools()))
+        self.assertNotIn("delete", " ".join(t.name for t in inventory.tools() if not t.name.startswith("netbox_")))
 
     async def test_allocation_takes_one_free_address_and_is_not_repeated(self):
         held = []
@@ -231,6 +231,31 @@ class InventoryTests(Upstream):
             await inventory.run("allocate_address", args)
         free.append({"address": "192.0.2.11/24"})
         self.assertEqual((await inventory.run("allocate_address", {**args, "apply": False}))["address"], "192.0.2.11")
+
+    async def test_netbox_objects_have_a_full_lifecycle_but_accounts_are_out_of_reach(self):
+        calls = []
+
+        def handle(request):
+            calls.append((request.method, request.url.path))
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            if request.method == "POST" and b"bad" in request.content:
+                return httpx.Response(400, json={"name": ["required"]})
+            return {"id": 3, "name": "a"}
+
+        upstream = self.client(handle)
+        inventory = Inventory(upstream, upstream, "t", ["lab.example"], ["192.0.2.0/24"])
+        made = {"object_type": "dcim/devices", "data": {"name": "a"}}
+        await inventory.run("netbox_create", made)
+        await inventory.run("netbox_update", {**made, "id": 3})
+        gone = await inventory.run("netbox_delete", {"object_type": "dcim/devices", "id": 3})
+        self.assertEqual(gone["was"]["name"], "a")
+        self.assertEqual([m for m, _ in calls], ["POST", "PATCH", "GET", "DELETE"])
+        with self.assertRaisesRegex(ValueError, "required"):
+            await inventory.run("netbox_create", {"object_type": "dcim/devices", "data": {"name": "bad"}})
+        for blocked in ("users/users", "users/tokens", "extras/webhooks", "dcim/../users"):
+            with self.assertRaisesRegex(ValueError, "not managed"):
+                await inventory.run("netbox_create", {"object_type": blocked, "data": {}})
 
     async def test_dependencies_follow_chains(self):
         inventory = self.build([self.record("app.lab.example", "web.lab.example", kind="CNAME"),

@@ -11,6 +11,7 @@ MCP_PORT (8012).
 """
 import ipaddress
 import os
+import re
 
 from .base import Api, client, serve, spec
 from ..refused import Refused
@@ -20,9 +21,14 @@ HOST = {"type": "string", "pattern": r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}
 ADDRESS = {"type": "string", "pattern": r"^[0-9a-fA-F:.]{2,45}$"}
 
 
+# Inventory data only. Accounts, permissions, scripts and webhooks are not reachable from here.
+OBJECT_TYPE = (r"^((dcim|ipam|virtualization|tenancy|circuits|wireless|vpn)/[a-z0-9-]+|"
+               r"extras/(tags|custom-fields|custom-field-choice-sets|journal-entries|config-contexts|image-attachments))$")
+
+
 class Inventory:
     def __init__(self, netbox, dns, dns_token, zones, prefixes, ranges=()):
-        self.netbox, self.dns = Api(netbox, "NetBox", ("GET", "POST")), Api(dns, "DNS", ("GET", "POST"))
+        self.netbox, self.dns = Api(netbox, "NetBox", ("GET", "POST", "PATCH", "DELETE")), Api(dns, "DNS", ("GET", "POST"))
         self.token = dns_token
         self.zones = [z.strip(".").lower() for z in zones]
         self.prefixes = [ipaddress.ip_network(p) for p in prefixes]
@@ -32,7 +38,17 @@ class Inventory:
     def tools(self):
         zone = {"enum": self.zones}
         apply = {"type": "boolean", "description": "Default false: only show what would change"}
+        kind = {"type": "string", "pattern": OBJECT_TYPE, "description": "NetBox API path, for example dcim/devices or ipam/ip-addresses"}
+        number = {"type": "integer", "minimum": 1}
+        data = {"type": "object", "description": "Fields as the NetBox REST API takes them"}
         return [
+            spec("netbox_object", "One NetBox object as it is now", ["object_type", "id"], object_type=kind, id=number),
+            spec("netbox_create", "Create a NetBox object", ["object_type", "data"], "write", object_type=kind, data=data),
+            spec("netbox_update", "Change fields of a NetBox object", ["object_type", "id", "data"], "write",
+                 object_type=kind, id=number, data=data),
+            spec("netbox_delete", "Delete a NetBox object; returns what it held", ["object_type", "id"], "destructive",
+                 object_type=kind, id=number),
+
             spec("lookup", "What NetBox and DNS each say about a name or address", ["query"],
                  query={"type": "string", "minLength": 2, "maxLength": 253}),
             spec("reconcile", "Disagreements between a DNS zone and NetBox: missing, conflicting, duplicate and stale",
@@ -213,7 +229,24 @@ class Inventory:
             return await self.publish(args)
         if name == "set_record_state":
             return await self.set_state(args)
+        if name.startswith("netbox_"):
+            return await self.netbox_object(name, args)
         raise Refused("unknown tool")
+
+    async def netbox_object(self, name, args):
+        if not re.fullmatch(OBJECT_TYPE, args["object_type"]):
+            raise Refused("that object type is not managed from here")
+        path = f"/api/{args['object_type']}/"
+        if name == "netbox_create":
+            return await self.netbox.request("POST", path, json=args["data"])
+        path += f"{int(args['id'])}/"
+        if name == "netbox_update":
+            return await self.netbox.request("PATCH", path, json=args["data"])
+        current = await self.netbox.request("GET", path)
+        if name == "netbox_object":
+            return current
+        await self.netbox.request("DELETE", path)
+        return {"deleted": True, "was": current}  # enough to recreate it
 
 
 if __name__ == "__main__":

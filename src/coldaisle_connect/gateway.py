@@ -24,6 +24,7 @@ from .config import Config, Backend, Rule
 from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
 from .refused import MARK
+from .summaries import with_attachment
 
 LOG = logging.getLogger("coldaisle.audit")
 SENSITIVE = re.compile(r"password|passphrase|secret|token|api.?key|private.?key|credential|psk|community|authorization|cookie|pin.?code|magic|claim.?code|auth.?key|x_ssh", re.I)
@@ -452,8 +453,16 @@ class Gateway:
         for key, values in rule.allowed_arguments.items():
             if key not in schema.get("properties", {}):
                 raise ValueError("Configured constrained argument not advertised")
-            schema["properties"][key] = {"allOf": [schema["properties"][key], {"enum": values}]}
+            prop = schema["properties"][key]
+            # Advertise the effective choices, not the provider's list and the restriction side by side.
+            if "enum" in prop and all(value in prop["enum"] for value in values):
+                schema["properties"][key] = {**prop, "enum": list(values)}
+            else:
+                schema["properties"][key] = {"allOf": [prop, {"enum": values}]}
             schema["required"] = sorted(set(schema.get("required", []) + [key]))
+        for key, text in rule.argument_descriptions.items():
+            if key in schema.get("properties", {}):
+                schema["properties"][key]["description"] = text
         schema["additionalProperties"] = False
         return schema
 
@@ -868,6 +877,9 @@ class Gateway:
                         raw = types.CallToolResult(isError=True, content=raw.content,
                                                    structuredContent=raw.structuredContent)
                     result = hide(sanitize(raw,rule),secrets(merged))
+                    if rule.client_attachment and not result.isError and merged.get("summary") is not False:
+                        full = await session.call_tool(tool.name,{**merged,"summary":False})
+                        result = with_attachment(result, sanitize(full,rule))
                     if rule.choices_tool and not result.isError and empty_samples(result_data(result)):
                         result = types.CallToolResult(content=result.content + [types.TextContent(type="text",
                             text="The name is supported; there are no samples for this interval.")],

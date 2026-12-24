@@ -201,10 +201,22 @@ def _mist(add, org, site, target, wlans=()):
     add("list_rogue_devices", "mist_list_rogue_devices", "read", "Neighbouring and rogue APs heard at a site")
     add("get_org_objects", "mist_get_configuration_objects", "read",
         "Read organization sites, WLANs, templates, RF templates and device profiles",
-        fixed_arguments=fixed, allowed_arguments={"object_type": MIST_ORG_OBJECTS})
+        fixed_arguments=fixed, allowed_arguments={"object_type": MIST_ORG_OBJECTS},
+        argument_schema={"type": "object", "not": {"required": ["guest_mac"]}},
+        argument_descriptions={
+            "object_type": "Organization object type to read",
+            "site_id": "Only with object_type org_sites, to read a single site",
+            "object_id": "One object of this type; omit for all of them",
+            "name": "Filter by name, case insensitive; prefix* and *substring* work"})
     add("get_site_objects", "mist_get_configuration_objects", "read",
         "Read site devices (configuration) and site WLANs. Set site_id; computed=true shows effective values",
-        fixed_arguments=fixed, allowed_arguments={"object_type": MIST_SITE_OBJECTS})
+        fixed_arguments=fixed, allowed_arguments={"object_type": MIST_SITE_OBJECTS},
+        argument_schema={"type": "object", "required": ["site_id"], "not": {"required": ["guest_mac"]}},
+        argument_descriptions={
+            "object_type": "site_devices or site_wlans",
+            "site_id": "Required: the site to read",
+            "object_id": "One object of this type; omit for all of them",
+            "name": "Filter WLANs by name; not supported for site_devices"})
     wlans = _ids(wlans, UUID, "WLAN IDs")
     if wlans:
         if not site:
@@ -336,7 +348,8 @@ def _unifi_key(add, observed, target, ports, wlans, clients, port_profiles, netw
 
 def _unifi(add, target, ports, wlans=(), clients=(), port_profiles=()):
     for name, description in UNIFI_READS.items():
-        add(name.removeprefix("unifi_"), name, "read", description)
+        extra = {"client_attachment": True} if name == "unifi_get_client_details" else {}
+        add(name.removeprefix("unifi_"), name, "read", description, **extra)
     preview = {"preview_arguments": {"confirm": False},
                "preview_expect": {"/success": True, "/requires_confirmation": True},
                "success_expect": {"/success": True}, "confirmation": "direct"}

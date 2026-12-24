@@ -697,6 +697,8 @@ class Gateway:
                 used += [source] if matched else []
         report["learned_clients"] = portview.listed(rows, ", ".join(used) or None) if "ok" in seen_states else \
             portview.section(next((s for s in seen_states if s != "unsupported"), "unsupported"))
+        report["dhcp_reservations"] = await self.reservations({r.get("mac") for r in rows}, read)
+        report["arp_table"] = portview.section("unsupported", note="Client addresses above come from the controller, not an ARP table")
         source = f"{space}__list_devices"
         state, data = await read(source, {"status": "pending"})
         report["pending_devices"] = portview.listed(
@@ -770,6 +772,22 @@ class Gateway:
         if not name or self.denial(name, self.routes[name][2], scopes, subject) == "not_granted":
             return failure("Unknown target or action.")
         return await self.call(name, args.get("arguments", {}), scopes, subject)
+
+    async def reservations(self, macs, read):
+        """Fixed addresses set for the clients on a port. A reservation is not evidence of a DHCP request."""
+        wanted = {portview.mac(m) for m in macs if m}
+        states, found = [], []
+        for source in sorted(n for n in self.routes if n.endswith("__list_dhcp_leases")):
+            state, data = await read(source, {})
+            rows = [r for r in portview.entries(data, "leases") if isinstance(r, dict)] if state == "ok" else []
+            if state == "ok" and rows and not any("fixed_ip" in r for r in rows):
+                state = "unsupported"
+            states.append(state)
+            found += [{"mac": r["mac"], "address": r["fixed_ip"], "source": source} for r in rows
+                      if r.get("use_fixedip") and r.get("fixed_ip") and portview.mac(r.get("mac")) in wanted]
+        if "ok" not in states:
+            return portview.section(next((s for s in states if s != "unsupported"), "unsupported"))
+        return portview.listed(found, None)
 
     async def write_catalog(self, scopes, subject=None):
         catalog = []

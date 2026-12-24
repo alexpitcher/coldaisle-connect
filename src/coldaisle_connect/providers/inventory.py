@@ -6,6 +6,7 @@ changed or disabled, never deleted, only in listed zones and only for addresses 
 prefixes. A record this provider did not create is not changed.
 
 Settings: NETBOX_URL, NETBOX_TOKEN, DNS_URL, DNS_TOKEN, DNS_ZONES, IPAM_PREFIXES (comma separated),
+IPAM_RANGES (optional first addresses of the ranges to allocate from),
 MCP_PORT (8012).
 """
 import ipaddress
@@ -20,11 +21,13 @@ ADDRESS = {"type": "string", "pattern": r"^[0-9a-fA-F:.]{2,45}$"}
 
 
 class Inventory:
-    def __init__(self, netbox, dns, dns_token, zones, prefixes):
+    def __init__(self, netbox, dns, dns_token, zones, prefixes, ranges=()):
         self.netbox, self.dns = Api(netbox, "NetBox", ("GET", "POST")), Api(dns, "DNS", ("GET", "POST"))
         self.token = dns_token
         self.zones = [z.strip(".").lower() for z in zones]
         self.prefixes = [ipaddress.ip_network(p) for p in prefixes]
+        # First addresses of the IP ranges to allocate from, where a plan hands out addresses by range.
+        self.ranges = [ipaddress.ip_address(r.strip()) for r in ranges if r.strip()]
 
     def tools(self):
         zone = {"enum": self.zones}
@@ -117,14 +120,33 @@ class Inventory:
             raise Refused("NetBox did not let this token read that prefix") from error
         if len(found) != 1:
             raise Refused("NetBox does not hold exactly one prefix of that kind")
-        path = f"/api/ipam/prefixes/{found[0]['id']}/available-ips/"
-        if not args.get("apply", False):
+        path = await self.pool(prefix, found[0]["id"])
+        try:
             free = await self.netbox.get(path, limit=1)
-            return {"name": name, "address": free[0]["address"].split("/")[0] if free else None, "applied": False}
+        except Exception as error:
+            raise Refused("NetBox did not list free addresses") from error
+        if not free:
+            raise Refused("NetBox shows no free address there; a range covering the prefix counts as used")
+        if not args.get("apply", False):
+            return {"name": name, "address": free[0]["address"].split("/")[0], "applied": False}
         made = await self.netbox.request("POST", path, json={"dns_name": name, "description": OWNER})
         address = made["address"].split("/")[0]
         return {"name": name, "address": address, "applied": True,
                 "verified": any(a["address"] == address and a["dns_name"] == name for a in await self.addresses())}
+
+    async def pool(self, prefix, prefix_id):
+        """Where to take the address from: the operator's range inside this prefix, else the prefix."""
+        start = next((r for r in self.ranges if r in prefix), None)
+        if start is None:
+            return f"/api/ipam/prefixes/{prefix_id}/available-ips/"
+        wanted = f"{start}/{prefix.prefixlen}"
+        try:
+            found = (await self.netbox.get("/api/ipam/ip-ranges/", start_address=wanted))["results"]
+        except Exception as error:
+            raise Refused("NetBox did not let this token read that range") from error
+        if len(found) != 1:
+            raise Refused("NetBox does not hold exactly one range starting there")
+        return f"/api/ipam/ip-ranges/{found[0]['id']}/available-ips/"
 
     async def publish(self, args):
         name, zone, address = args["name"], args["zone"], ipaddress.ip_address(args["address"])
@@ -197,4 +219,5 @@ class Inventory:
 if __name__ == "__main__":
     env = os.environ
     serve(Inventory(client(env["NETBOX_URL"], {"Authorization": "Token " + env["NETBOX_TOKEN"]}), client(env["DNS_URL"]),
-                    env["DNS_TOKEN"], env["DNS_ZONES"].split(","), env["IPAM_PREFIXES"].split(",")), 8012)
+                    env["DNS_TOKEN"], env["DNS_ZONES"].split(","), env["IPAM_PREFIXES"].split(","),
+                    env.get("IPAM_RANGES", "").split(",")), 8012)

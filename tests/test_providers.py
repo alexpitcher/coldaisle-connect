@@ -209,6 +209,29 @@ class InventoryTests(Upstream):
         with self.assertRaises(ValueError):
             await inventory.run("allocate_address", {**args, "prefix": "198.51.100.0/24"})
 
+    async def test_allocation_uses_the_declared_range_and_refuses_when_nothing_is_free(self):
+        held, free = [], []
+
+        def handle(request):
+            path = request.url.path
+            if path.endswith("/prefixes/"):
+                return {"results": [{"id": 7}]}
+            if path.endswith("/ip-ranges/"):
+                return {"results": [{"id": 9}]}
+            if path.endswith("/ip-ranges/9/available-ips/"):
+                return free
+            if path.endswith("/available-ips/"):
+                raise AssertionError("allocated outside the declared range")
+            return {"results": held, "next": None}
+
+        upstream = self.client(handle)
+        inventory = Inventory(upstream, upstream, "t", ["lab.example"], ["192.0.2.0/24"], ["192.0.2.10"])
+        args = {"prefix": "192.0.2.0/24", "name": "svc.lab.example", "apply": True}
+        with self.assertRaisesRegex(ValueError, "no free address"):
+            await inventory.run("allocate_address", args)
+        free.append({"address": "192.0.2.11/24"})
+        self.assertEqual((await inventory.run("allocate_address", {**args, "apply": False}))["address"], "192.0.2.11")
+
     async def test_dependencies_follow_chains(self):
         inventory = self.build([self.record("app.lab.example", "web.lab.example", kind="CNAME"),
                                 self.record("web.lab.example", "192.0.2.1")], [])

@@ -26,15 +26,7 @@ class Ledger:
             try:
                 if os.fstat(fd).st_mode & 0o077:
                     raise ValueError("ledger must be owner-only")
-                deadline = time.monotonic() + wait
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.05)  # another command holds the ledger; take turns
+                self.take(fd, wait)
                 self.lock_fd = fd
             except BaseException:
                 os.close(fd)
@@ -60,6 +52,27 @@ class Ledger:
         self.key = self.db.execute("SELECT value FROM metadata WHERE key='hmac'").fetchone()[0]
         # Do not resume a mutation after process loss. Outcome could be unknown.
         self.db.execute("UPDATE operations SET state='unknown', note='Interrupted; inspect live state', updated=? WHERE state='running'", (self.clock(),))
+
+    @staticmethod
+    def take(fd, wait):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)  # another command holds the ledger; take turns
+
+    def lend(self):
+        """Let other processes use the ledger while this one is idle. Call reclaim() before using it."""
+        if self.lock_fd is not None:
+            fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+
+    def reclaim(self, wait):
+        if self.lock_fd is not None:
+            self.take(self.lock_fd, wait)
 
     def actor(self, subject):
         return hmac.new(self.key, subject.encode(), hashlib.sha256).hexdigest()

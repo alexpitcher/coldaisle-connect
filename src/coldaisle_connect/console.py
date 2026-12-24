@@ -3,6 +3,7 @@
 It listens on loopback only and needs the one-time token printed at start. Reach it from another
 machine with an SSH port forward, which also works when the identity provider or tunnel is down.
 """
+import asyncio
 import html
 import json
 import secrets
@@ -14,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
-from .local import ACTOR, open_gateway, scopes
+from .local import ACTOR, LEDGER_WAIT_SECONDS, open_gateway, scopes
 
 COOKIE = "connect_console"
 STYLE = ("body{font:15px system-ui;max-width:60rem;margin:2rem auto;padding:0 1rem}pre{background:#8881;padding:1rem;"
@@ -57,6 +58,9 @@ def arguments(form, schema):
 
 def make_console(gateway, token):
     everyone = scopes(gateway.config)
+    # The console waits on a person most of the time, so it holds the ledger only while serving a request.
+    turn = asyncio.Lock()
+    gateway.ledger.lend()
 
     def page(title, body):
         return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>{e(title)}</title><style>{STYLE}</style>"
@@ -81,7 +85,15 @@ def make_console(gateway, token):
                 form = {k: v[0] for k, v in parse_qs((await request.body()).decode()).items()}
                 if not secrets.compare_digest(form.get("csrf", ""), token):
                     return PlainTextResponse("form rejected", 403)
-            return await handler(request, form)
+            async with turn:
+                try:
+                    gateway.ledger.reclaim(LEDGER_WAIT_SECONDS)
+                except BlockingIOError:
+                    return PlainTextResponse("another command is still running; try again", 503)
+                try:
+                    return await handler(request, form)
+                finally:
+                    gateway.ledger.lend()
         return wrapped
 
     def form(action, inner, button):

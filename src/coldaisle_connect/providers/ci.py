@@ -5,7 +5,8 @@ CI_STATE (file remembering request IDs), MCP_PORT (8011).
 
 Catalogue: {"jobs": {"name": {"kind": "jenkins", "job": "folder/job", "parameters": {"ENV": ["staging"]}},
                      "other": {"kind": "github", "repository": "o/r", "workflow": "x.yml", "ref": "main"}}}
-No script, pipeline definition, branch or unlisted parameter can be supplied by a caller.
+With "everything": true every Jenkins job can be run with any parameters, cancelled, enabled, disabled or
+deleted. No script or pipeline definition can be supplied by a caller in either mode.
 """
 import json
 import os
@@ -16,7 +17,8 @@ from ..refused import Refused
 
 
 class Ci:
-    def __init__(self, jobs, jenkins=None, github=None, state_path=None):
+    def __init__(self, jobs, jenkins=None, github=None, state_path=None, everything=False):
+        self.everything = bool(everything)
         self.jobs = jobs
         self.jenkins = jenkins and Api(jenkins, "Jenkins", ("GET", "POST"))
         self.github = github and Api(github, "GitHub", ("GET", "POST"))
@@ -27,9 +29,16 @@ class Ci:
                 self.requests = json.load(handle)
 
     def tools(self):
-        job = {"enum": sorted(self.jobs)}
+        job = ({"type": "string", "pattern": "^[A-Za-z0-9 _./-]{1,200}$"} if self.everything
+               else {"enum": sorted(self.jobs)})
+        extra = []
+        if self.everything and self.jenkins:
+            extra = [spec("set_job_enabled", "Enable or disable a Jenkins job", ["job", "enabled"], "write", job=job,
+                          enabled={"type": "boolean"}),
+                     spec("delete_job", "Delete a Jenkins job and its history", ["job"], "destructive", job=job)]
         run = {"type": "integer", "minimum": 1}
         return [
+            *extra,
             spec("list_jobs", "Jobs that may be run, with their allowed parameters"),
             spec("job_runs", "Recent runs of a job", ["job"], job=job),
             spec("run_status", "State and result of one run", ["job", "run"], job=job, run=run),
@@ -48,17 +57,42 @@ class Ci:
             os.replace(self.state_path + ".new", self.state_path)
 
     def parameters(self, job, given):
+        if self.everything:
+            return given
         allowed = job.get("parameters", {})
         for key, value in given.items():
             if key not in allowed or value not in allowed[key]:
                 raise Refused(f"parameter {key!r} or its value is not allowed for this job")
         return given
 
+    def job(self, label, parameters=()):
+        if label in self.jobs:
+            return self.jobs[label]
+        if not (self.everything and self.jenkins) or ".." in label.split("/"):
+            raise Refused("that job is not listed")
+        return {"kind": "jenkins", "job": label, "cancel": True, "parameters": dict.fromkeys(parameters)}
+
     async def run(self, name, args):
         if name == "list_jobs":
-            return [{"job": key, "kind": j["kind"], "parameters": j.get("parameters", {}),
-                     "can_cancel": j.get("cancel", False)} for key, j in sorted(self.jobs.items())]
-        job = self.jobs[args["job"]]
+            out = [{"job": key, "kind": j["kind"], "parameters": j.get("parameters", {}),
+                    "can_cancel": j.get("cancel", False)} for key, j in sorted(self.jobs.items())]
+            if self.everything and self.jenkins:
+                known = {j.get("job") for j in self.jobs.values()}
+                found = await self.jenkins.get("/api/json", tree="jobs[fullName,color,jobs[fullName,color]]")
+                for entry in found.get("jobs", []):
+                    for item in [entry, *entry.get("jobs", [])]:
+                        if item.get("fullName") and item["fullName"] not in known:
+                            out.append({"job": item["fullName"], "kind": "jenkins", "status": item.get("color"),
+                                        "can_cancel": True})
+            return out
+        job = self.job(args["job"], args.get("parameters", {}))
+        if name == "set_job_enabled" and self.everything:
+            verb = "enable" if args["enabled"] else "disable"
+            await self.jenkins.request("POST", f"{self.jenkins_path(job)}/{verb}", raw=True)
+            return {"job": args["job"], "enabled": args["enabled"]}
+        if name == "delete_job" and self.everything:
+            await self.jenkins.request("POST", f"{self.jenkins_path(job)}/doDelete", raw=True)
+            return {"job": args["job"], "deleted": True}
         if name == "trigger":
             return await self.trigger(args["job"], job, args["request_id"], self.parameters(job, args.get("parameters", {})))
         if name == "cancel" and not job.get("cancel"):
@@ -122,7 +156,8 @@ def from_environment(env):
     jenkins = env.get("JENKINS_URL") and client(env["JENKINS_URL"], auth=(env["JENKINS_USER"], env["JENKINS_TOKEN"]))
     github = env.get("GITHUB_TOKEN") and client(env.get("GITHUB_API_URL", "https://api.github.com"), {
         "Authorization": "Bearer " + env["GITHUB_TOKEN"], "Accept": "application/vnd.github+json"})
-    return Ci(catalogue(env, "CI_CATALOGUE")["jobs"], jenkins, github, env.get("CI_STATE"))
+    names = catalogue(env, "CI_CATALOGUE")
+    return Ci(names.get("jobs", {}), jenkins, github, env.get("CI_STATE"), everything=names.get("everything", False))
 
 
 if __name__ == "__main__":

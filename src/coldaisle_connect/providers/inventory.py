@@ -27,7 +27,8 @@ OBJECT_TYPE = (r"^((dcim|ipam|virtualization|tenancy|circuits|wireless|vpn)/[a-z
 
 
 class Inventory:
-    def __init__(self, netbox, dns, dns_token, zones, prefixes, ranges=()):
+    def __init__(self, netbox, dns, dns_token, zones, prefixes, ranges=(), everything=False):
+        self.everything = bool(everything)
         self.netbox, self.dns = Api(netbox, "NetBox", ("GET", "POST", "PATCH", "DELETE")), Api(dns, "DNS", ("GET", "POST"))
         self.token = dns_token
         self.zones = [z.strip(".").lower() for z in zones]
@@ -36,12 +37,30 @@ class Inventory:
         self.ranges = [ipaddress.ip_address(r.strip()) for r in ranges if r.strip()]
 
     def tools(self):
-        zone = {"enum": self.zones}
+        zone = HOST if self.everything else {"enum": self.zones}
         apply = {"type": "boolean", "description": "Default false: only show what would change"}
         kind = {"type": "string", "pattern": OBJECT_TYPE, "description": "NetBox API path, for example dcim/devices or ipam/ip-addresses"}
         number = {"type": "integer", "minimum": 1}
         data = {"type": "object", "description": "Fields as the NetBox REST API takes them"}
+        extra = []
+        if self.everything:
+            record = {"type": "object", "description": "Record fields as the DNS server takes them, for example "
+                      "ipAddress, cname, ptrName, text, ttl, and newIpAddress or newText when changing"}
+            rtype = {"enum": ["A", "AAAA", "CNAME", "PTR", "TXT", "MX", "SRV", "NS", "CAA"]}
+            extra = [
+                spec("dns_zones", "Every DNS zone on the server"),
+                spec("dns_records", "Every record in a zone", ["zone"], zone=HOST),
+                spec("dns_add_record", "Add a record", ["zone", "name", "type", "data"], "write",
+                     zone=HOST, name=HOST, type=rtype, data=record),
+                spec("dns_update_record", "Change a record; data names the current and new values",
+                     ["zone", "name", "type", "data"], "write", zone=HOST, name=HOST, type=rtype, data=record),
+                spec("dns_delete_record", "Delete a record", ["zone", "name", "type", "data"], "destructive",
+                     zone=HOST, name=HOST, type=rtype, data=record),
+                spec("dns_create_zone", "Create a primary zone", ["zone"], "write", zone=HOST),
+                spec("dns_delete_zone", "Delete a zone and every record in it", ["zone"], "destructive", zone=HOST),
+            ]
         return [
+            *extra,
             spec("netbox_object", "One NetBox object as it is now", ["object_type", "id"], object_type=kind, id=number),
             spec("netbox_create", "Create a NetBox object", ["object_type", "data"], "write", object_type=kind, data=data),
             spec("netbox_update", "Change fields of a NetBox object", ["object_type", "id", "data"], "write",
@@ -56,7 +75,9 @@ class Inventory:
             spec("dependencies", "Records that point at a name or address, to check before changing it", ["target", "zone"],
                  target={"type": "string", "minLength": 2, "maxLength": 253}, zone=zone),
             spec("allocate_address", "Take the next free address in a listed prefix for a name, recorded in NetBox",
-                 ["prefix", "name"], "write", prefix={"enum": [str(p) for p in self.prefixes]}, name=HOST, apply=apply),
+                 ["prefix", "name"], "write", name=HOST, apply=apply,
+                 prefix={"type": "string", "maxLength": 49} if self.everything
+                 else {"enum": [str(p) for p in self.prefixes]}),
             spec("publish_record", "Add or repoint an address record for a service", ["name", "zone", "address"], "write",
                  name=HOST, zone=zone, address=ADDRESS, apply=apply),
             spec("set_record_state", "Retire (disable) or restore a record this provider created", ["name", "zone", "enabled"],
@@ -95,7 +116,7 @@ class Inventory:
             raise RuntimeError(f"DNS {reply.get('status')}: {reply.get('errorMessage')}")
 
     def inside(self, name, zone):
-        if zone not in self.zones or not (name == zone or name.endswith("." + zone)):
+        if (not self.everything and zone not in self.zones) or not (name == zone or name.endswith("." + zone)):
             raise Refused("that name is outside the permitted zones")
 
     async def reconcile(self, zone):
@@ -124,7 +145,7 @@ class Inventory:
 
     async def allocate(self, args):
         name, prefix = args["name"].lower(), ipaddress.ip_network(args["prefix"])
-        if prefix not in self.prefixes:
+        if not self.everything and prefix not in self.prefixes:
             raise Refused("that prefix is not permitted")
         held = [a["address"] for a in await self.addresses()
                 if a["dns_name"] == name and ipaddress.ip_address(a["address"]) in prefix]
@@ -167,11 +188,11 @@ class Inventory:
     async def publish(self, args):
         name, zone, address = args["name"], args["zone"], ipaddress.ip_address(args["address"])
         self.inside(name, zone)
-        if not any(address in prefix for prefix in self.prefixes):
+        if not self.everything and not any(address in prefix for prefix in self.prefixes):
             raise Refused("that address is outside the permitted prefixes")
         kind = "A" if address.version == 4 else "AAAA"
         here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {kind, "CNAME"}]
-        if any(not r["owned"] for r in here):
+        if not self.everything and any(not r["owned"] for r in here):
             raise Refused("a record of that name exists that this server did not create; it is left alone")
         taken = [a for a in await self.addresses() if a["address"] == str(address) and a["dns_name"] not in {"", name}]
         plan = {"name": name, "type": kind, "before": here[0]["value"] if here else None, "after": str(address),
@@ -192,7 +213,7 @@ class Inventory:
         name, zone, enabled = args["name"], args["zone"], args["enabled"]
         self.inside(name, zone)
         here = [r for r in await self.records(zone) if r["name"] == name and r["type"] in {"A", "AAAA"}]
-        if not here or any(not r["owned"] for r in here):
+        if not here or (not self.everything and any(not r["owned"] for r in here)):
             raise Refused("only records this server created can be retired or restored")
         plan = {"name": name, "before": [r["enabled"] for r in here], "after": enabled}
         if not args.get("apply", False):
@@ -203,18 +224,43 @@ class Inventory:
         return {**plan, "applied": True,
                 "verified": all(r["enabled"] == enabled for r in await self.records(zone) if r["name"] == name)}
 
+    async def dns_manage(self, name, args):
+        if not self.everything:
+            raise Refused("unknown tool")
+        if name == "dns_zones":
+            reply = await self.dns.get("/api/zones/list", token=self.token)
+            if reply.get("status") != "ok":
+                raise RuntimeError(f"DNS {reply.get('status')}: {reply.get('errorMessage')}")
+            return [{k: z.get(k) for k in ("name", "type", "disabled")} for z in reply["response"]["zones"]]
+        zone = args["zone"]
+        if name == "dns_records":
+            return await self.records(zone)
+        if name == "dns_create_zone":
+            await self.change("/api/zones/create", {"zone": zone, "type": "Primary"})
+        elif name == "dns_delete_zone":
+            await self.change("/api/zones/delete", {"zone": zone})
+        else:
+            self.inside(args["name"], zone)
+            verb = name.removeprefix("dns_").removesuffix("_record")
+            # The token and the target are set last so data cannot replace them.
+            await self.change(f"/api/zones/records/{verb}", {**args["data"], "domain": args["name"], "zone": zone,
+                                                             "type": args["type"], "token": self.token})
+        return {"done": name, "zone": zone}
+
     async def run(self, name, args):
+        if name.startswith("dns_"):
+            return await self.dns_manage(name, args)
         if name == "lookup":
             wanted = args["query"].lower().strip(".")
-            records = [r for zone in self.zones for r in await self.records(zone) if wanted in r["name"] or wanted == r["value"]]
+            records = [r for zone in self.zones if zone for r in await self.records(zone) if wanted in r["name"] or wanted == r["value"]]
             addresses = [a for a in await self.addresses() if wanted in a["dns_name"] or wanted == a["address"]]
             return {"dns": records[:100], "netbox": addresses[:100]}
         if name == "reconcile":
-            if args["zone"] not in self.zones:
+            if not self.everything and args["zone"] not in self.zones:
                 raise Refused("zone not permitted")
             return await self.reconcile(args["zone"])
         if name == "dependencies":
-            if args["zone"] not in self.zones:
+            if not self.everything and args["zone"] not in self.zones:
                 raise Refused("zone not permitted")
             records, targets, found = await self.records(args["zone"]), {args["target"].lower().strip(".")}, []
             while True:
@@ -253,4 +299,4 @@ if __name__ == "__main__":
     env = os.environ
     serve(Inventory(client(env["NETBOX_URL"], {"Authorization": "Token " + env["NETBOX_TOKEN"]}), client(env["DNS_URL"]),
                     env["DNS_TOKEN"], env["DNS_ZONES"].split(","), env["IPAM_PREFIXES"].split(","),
-                    env.get("IPAM_RANGES", "").split(",")), 8012)
+                    env.get("IPAM_RANGES", "").split(","), everything=env.get("INVENTORY_EVERYTHING") == "true"), 8012)

@@ -1,5 +1,8 @@
 """Tailscale: devices, expiry, and bounded enrolment and removal.
 
+With "everything": true any device can be authorised, renamed, tagged, routed, expired or removed, and the
+tailnet policy and DNS settings can be read and replaced.
+
 A new enrolment key is written to a file on this host for the operator to deliver. It is never in a
 reply, a log or the gateway's ledger.
 
@@ -21,8 +24,17 @@ def epoch(text):
     return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() if text else None
 
 
+DEVICE_CHANGES = {"authorize": ("authorized", lambda v: {"authorized": True}),
+                  "rename": ("name", lambda v: {"name": v}),
+                  "set_tags": ("tags", lambda v: {"tags": v}),
+                  "set_routes": ("routes", lambda v: {"routes": v}),
+                  "set_key_expiry_disabled": ("key", lambda v: {"keyExpiryDisabled": bool(v)})}
+DISRUPTIONS = {"deauthorize": ("authorized", {"authorized": False}), "expire_key": ("expire", {})}
+
+
 class Vpn:
-    def __init__(self, api, tailnet, revocable, tags, delivery, clock=time.time):
+    def __init__(self, api, tailnet, revocable, tags, delivery, clock=time.time, everything=False):
+        self.everything = bool(everything)
         self.api = Api(api, "Tailscale", ("GET", "POST", "DELETE"))
         self.tailnet, self.revocable, self.tags = tailnet, list(revocable), list(tags)
         self.delivery, self.clock = delivery, clock
@@ -36,15 +48,31 @@ class Vpn:
                  device=NAME),
             spec("revoke_enrolment", "Cancel an unused enrolment key", ["id"], "destructive", id=NAME),
         ]
-        if self.tags and self.delivery:
+        if self.everything:
+            out += [
+                spec("update_device", "Authorise, rename, tag, set routes or key expiry on a device", ["device", "change"],
+                     "write", device=NAME, change={"enum": sorted(DEVICE_CHANGES)},
+                     value={"description": "Name, list of tags or routes, or true/false"}),
+                spec("disrupt_device", "Deauthorise a device or expire its key. It drops off the VPN",
+                     ["device", "change"], "destructive", device=NAME, change={"enum": sorted(DISRUPTIONS)}),
+                spec("get_policy", "The tailnet access policy"),
+                spec("set_policy", "Replace the tailnet access policy. A mistake can cut off remote access", ["policy"],
+                     "destructive", policy={"type": "object"}),
+                spec("get_dns", "Tailnet nameservers, search paths and preferences"),
+                spec("set_dns", "Replace one DNS setting", ["setting", "data"], "destructive",
+                     setting={"enum": ["nameservers", "searchpaths", "preferences"]}, data={"type": "object"}),
+            ]
+        if (self.tags or self.everything) and self.delivery:
             out.append(spec("create_enrolment", "Make a single-use key for one tagged device, delivered as a file on the host",
-                            ["tag", "purpose"], "destructive", tag={"enum": self.tags},
+                            ["tag", "purpose"], "destructive",
+                            tag={"type": "string", "pattern": "^tag:[A-Za-z0-9-]{1,50}$"} if self.everything
+                            else {"enum": self.tags},
                             purpose={"type": "string", "pattern": "^[A-Za-z0-9 -]{3,50}$"},
                             expires_in_seconds={"type": "integer", "minimum": 300, "maximum": MAX_KEY_SECONDS}))
         return out
 
     def may_revoke(self, device):
-        return any(fnmatchcase(device.get("hostname", ""), p) for p in self.revocable)
+        return self.everything or any(fnmatchcase(device.get("hostname", ""), p) for p in self.revocable)
 
     async def list_devices(self):
         return (await self.api.get(f"/api/v2/tailnet/{self.tailnet}/devices", fields="all"))["devices"]
@@ -65,6 +93,31 @@ class Vpn:
                         "key_expires_in_days": expiring, "routes": d.get("enabledRoutes", []),
                         "may_revoke": self.may_revoke(d)})
         return out
+
+    async def manage(self, name, args):
+        if not self.everything:
+            raise Refused("unknown tool")
+        tailnet = f"/api/v2/tailnet/{self.tailnet}"
+        if name == "get_policy":
+            return await self.api.request("GET", tailnet + "/acl", headers={"Accept": "application/json"})
+        if name == "set_policy":
+            return await self.api.request("POST", tailnet + "/acl", json=args["policy"],
+                                          headers={"Accept": "application/json"})
+        if name == "get_dns":
+            return {k: await self.api.get(f"{tailnet}/dns/{k}") for k in ("nameservers", "searchpaths", "preferences")}
+        if name == "set_dns":
+            return await self.api.request("POST", f"{tailnet}/dns/{args['setting']}", json=args["data"])
+        device = next((d for d in await self.list_devices()
+                       if args["device"] in (d.get("nodeId"), d.get("id"), d.get("hostname"))), None)
+        if not device:
+            raise Refused("no such device")
+        if name == "update_device":
+            path, body = DEVICE_CHANGES[args["change"]]
+            body = body(args.get("value"))
+        else:
+            path, body = DISRUPTIONS[args["change"]]
+        await self.api.request("POST", f"/api/v2/device/{device.get('nodeId') or device['id']}/{path}", raw=True, json=body)
+        return {"device": device.get("hostname"), "change": args["change"], "done": True}
 
     async def run(self, name, args):
         if name == "devices":
@@ -91,8 +144,10 @@ class Vpn:
                 raise Refused("that is not a device enrolment key")
             await self.api.request("DELETE", f"{keys}/{args['id']}", raw=True)
             return {"id": args["id"], "cancelled": True}
+        if name in {"update_device", "disrupt_device", "get_policy", "set_policy", "get_dns", "set_dns"}:
+            return await self.manage(name, args)
         if name == "create_enrolment":
-            if args["tag"] not in self.tags:
+            if not self.everything and args["tag"] not in self.tags:
                 raise Refused("that tag is not permitted")
             seconds = args.get("expires_in_seconds", 3600)
             made = await self.api.request("POST", keys, json={
@@ -117,4 +172,5 @@ if __name__ == "__main__":
     names = catalogue(env, "VPN_CATALOGUE")
     serve(Vpn(client(env.get("TAILSCALE_URL", "https://api.tailscale.com"),
                      {"Authorization": "Bearer " + env["TAILSCALE_TOKEN"]}), env.get("TAILNET", "-"),
-              names.get("revocable", []), names.get("tags", []), env.get("VPN_DELIVERY_DIR")), 8016)
+              names.get("revocable", []), names.get("tags", []), env.get("VPN_DELIVERY_DIR"),
+              everything=names.get("everything", False)), 8016)

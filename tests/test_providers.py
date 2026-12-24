@@ -101,7 +101,7 @@ class CiTests(Upstream):
             for bad in ({"ENV": "prod"}, {"SCRIPT": "rm"}):
                 with self.assertRaises(ValueError):
                     await ci.run("trigger", {"job": "deploy", "request_id": "r0", "parameters": bad})
-            with self.assertRaises(KeyError):
+            with self.assertRaises(ValueError):
                 await ci.run("trigger", {"job": "other", "request_id": "r0"})
             self.assertEqual(self.seen, [])
             args = {"job": "deploy", "request_id": "r1", "parameters": {"ENV": "lab"}}
@@ -275,7 +275,7 @@ class ServiceTests(Upstream):
         self.assertTrue((await services.run("restart_service", {"service": "game"}))["ok"])
         with self.assertRaises(ValueError):
             await services.run("stop_service", {"service": "game"})
-        with self.assertRaises(KeyError):
+        with self.assertRaises(ValueError):
             await services.run("restart_service", {"service": "database"})
         done = await services.run("run_chore", {"service": "game", "chore": "backup"})
         self.assertTrue(done["ok"])
@@ -361,6 +361,65 @@ class HomeTests(Upstream):
     async def test_without_full_control_there_is_no_general_service_call(self):
         names = {t.name for t in self.build().tools()}
         self.assertFalse(names & {"call_service", "system_service", "save_config", "delete_config"})
+
+
+class FullControlTests(Upstream):
+    async def test_any_container_can_be_stopped_and_removed_but_not_created(self):
+        def handle(request):
+            if request.url.path.endswith("/containers/json"):
+                return [{"Names": ["/web"], "State": "running", "Image": "x"}]
+            return {"State": {"Status": "exited"}, "Config": {}}
+
+        services = Services(self.client(handle), {}, everything=True)
+        self.assertEqual((await services.run("list_services", {}))[0]["service"], "web")
+        self.assertTrue((await services.run("stop_service", {"service": "web"}))["ok"])
+        self.assertTrue((await services.run("remove_service", {"service": "web"}))["removed"])
+        self.assertFalse(any("create" in t.name for t in services.tools()))
+
+    async def test_any_jenkins_job_runs_with_any_parameters(self):
+        ci = Ci({}, jenkins=self.client(lambda request: {}), everything=True)
+        done = await ci.run("trigger", {"job": "folder/build", "request_id": "a", "parameters": {"X": "1"}})
+        self.assertEqual(done["state"], "queued")
+        self.assertEqual(self.methods()[-1], ("POST", "/job/folder/job/build/buildWithParameters"))
+        with self.assertRaises(ValueError):
+            await ci.run("delete_job", {"job": "../x"})
+
+    async def test_any_dns_record_can_be_changed_and_deleted(self):
+        sent = []
+
+        def handle(request):
+            sent.append((request.url.path, request.content.decode()))
+            return {"status": "ok"}
+
+        inventory = Inventory(self.client(handle), self.client(handle), "tok", [""], ["10.0.0.0/8"], everything=True)
+        await inventory.run("dns_delete_record", {"zone": "lab.example", "name": "a.lab.example", "type": "A",
+                                                  "data": {"ipAddress": "10.0.0.1", "token": "other"}})
+        self.assertEqual(sent[-1][0], "/api/zones/records/delete")
+        self.assertIn("token=tok", sent[-1][1])
+
+    async def test_any_vpn_device_can_be_changed_and_the_policy_replaced(self):
+        def handle(request):
+            if request.url.path.endswith("/devices"):
+                return {"devices": [{"id": "1", "hostname": "nas"}]}
+            return {}
+
+        vpn = Vpn(self.client(handle), "-", [], [], None, everything=True)
+        await vpn.run("update_device", {"device": "nas", "change": "set_tags", "value": ["tag:lab"]})
+        self.assertEqual(self.methods()[-1], ("POST", "/api/v2/device/1/tags"))
+        await vpn.run("set_policy", {"policy": {"acls": []}})
+        risk = {t.name: t.annotations.destructiveHint for t in vpn.tools()}
+        self.assertTrue(risk["set_policy"] and risk["disrupt_device"])
+
+    async def test_storage_management_is_typed_and_destructive_steps_are_separate(self):
+        truenas = TrueNas("ws://nas.invalid", "key", connect=None)
+        storage = Storage(truenas, everything=True)
+        with self.assertRaises(ValueError):
+            await storage.run("storage_action", {"action": "stop_service", "target": "cifs"})
+        with self.assertRaises(ValueError):
+            await truenas.call("user.create", {})
+        risk = {t.name: t.annotations.destructiveHint for t in storage.tools()}
+        self.assertTrue(risk["storage_delete"] and risk["storage_disrupt"])
+        self.assertNotIn("storage_delete", {t.name for t in Storage(TrueNas("ws://x", "k")).tools()})
 
 
 class Socket:

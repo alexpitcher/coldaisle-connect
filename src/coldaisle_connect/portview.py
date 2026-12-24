@@ -41,9 +41,54 @@ def find_port(data, index):
     return next((p for p in entries(data, "port_table") if p.get("port_idx") == index), None)
 
 
+COUNTERS = ("tx_bytes", "rx_bytes", "tx_packets", "rx_packets")
+
+
 def sample(port, at):
     return {"observed_at": stamp(at), "tx_bytes_per_second": port.get("tx_bytes-r", "unknown"),
             "rx_bytes_per_second": port.get("rx_bytes-r", "unknown")}
+
+
+def counters(first, second=None):
+    """Totals where the switch reports them, with the change between two readings. Zero is a reading."""
+    totals = {k: first[k] for k in COUNTERS if k in first}
+    if not totals:
+        return section("unsupported", note="This switch reports rates only")
+    out = section("ok", totals=totals)
+    if second:
+        # A counter that went backwards was reset or rolled over; a delta would be invented.
+        out["delta"] = {k: second[k] - v if second.get(k, -1) >= v else "counter_reset" for k, v in totals.items()}
+        out["totals"] = {k: second.get(k, v) for k, v in totals.items()}
+    return out
+
+
+def vlans(override, networks):
+    """Native and tagged VLANs by name, from the port override and the network list."""
+    known = {n.get("_id"): {"name": n.get("name"), "vlan": n.get("vlan", "untagged")} for n in networks}
+    if not override or "native_networkconf_id" not in override and "excluded_networkconf_ids" not in override:
+        return section("empty", note="No explicit VLAN setting on the port; the switch default applies")
+    native = override.get("native_networkconf_id")
+    mode = override.get("tagged_vlan_mgmt")
+    excluded = set(override.get("excluded_networkconf_ids") or [])
+    if mode == "block_all":
+        tagged = []
+    elif mode in ("auto", "custom") or "excluded_networkconf_ids" in override:
+        tagged = [v for k, v in known.items() if k != native and k not in excluded]
+    else:
+        tagged = "unknown"
+    return section("ok", native=known.get(native, "default" if not native else "unknown"), tagged=tagged)
+
+
+def uplink_conflict(uplink, port_speed):
+    """What a device behind this port says about its own link, against what the switch says."""
+    speed = uplink.get("speed")
+    if speed is None:
+        return {"device_speed": "unknown"}
+    return {"device_speed": speed, "switch_speed": port_speed, "conflict": speed != port_speed}
+
+
+def raw_override(data, index):
+    return next((o for o in entries(data, "port_overrides") if o.get("port_idx") == index), None)
 
 
 def current_or_historical(seen, now):

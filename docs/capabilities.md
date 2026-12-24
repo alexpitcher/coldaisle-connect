@@ -37,6 +37,8 @@ UniFi. Adding one follows "Add a provider" in the README, read-only first.
 
 ## Wired port evidence
 
-`connect__wired_port` reads one switch port: link, byte rates (optionally two samples), LLDP, the last
-connection, clients the controller last placed there, the port override and pending devices. Cumulative
-counters, the forwarding table and spanning-tree state are reported as unsupported by the pinned providers.
+`connect__wired_port` reads one switch port: link, byte rates and totals (with the change between two
+samples where the switch reports counters), native and tagged VLANs by name, LLDP, the last
+connection, clients the controller places there, adopted devices whose uplink is this port (flagging a
+disagreeing link speed) and pending devices. The forwarding table and spanning-tree state are not
+reported by the pinned providers, so the view says unsupported. Some switch models report no totals.

@@ -636,17 +636,19 @@ class Gateway:
         space = name.rsplit("__", 1)[0]
         began = time.time()
         samples = [portview.sample(port, began)]
+        newer = None
         if seconds:
             await asyncio.sleep(seconds)  # the measurement interval, not a retry
             state, later = await read(name, {"mac_address": switch})
             again = portview.find_port(later, index) if state == "ok" else None
             if again:
+                newer = again
                 samples.append(portview.sample(again, time.time()))
         now = time.time()
         report = {"switch": switch, "port": index, "found": True, "observed_at": portview.stamp(now),
                   "status": portview.section("ok", name, **{k: port.get(k, "unknown") for k in portview.PORT_FIELDS}),
                   "rates": portview.section("ok", name, samples=samples),
-                  "cumulative_counters": portview.section("unsupported"),
+                  "cumulative_counters": portview.counters(port, newer),
                   "forwarding_table": portview.section("unsupported"),
                   "spanning_tree": portview.section("unsupported")}
         last = port.get("last_connection")
@@ -659,6 +661,24 @@ class Gateway:
         source = f"{space}__get_switch_ports"
         state, data = await read(source, {"mac_address": switch})
         report["configuration"] = {**portview.override(data, index), "source": source} if state == "ok" else portview.section(state, source)
+        explicit = portview.raw_override(data, index) if state == "ok" else None
+        source = f"{space}__list_networks"
+        network_state, networks = await read(source, {})
+        report["vlans"] = {**portview.vlans(explicit, portview.entries(networks, "networks")), "source": source} \
+            if state == "ok" and network_state == "ok" else portview.section(network_state if state == "ok" else state, source)
+        attached = []
+        source = f"{space}__list_devices"
+        state, data = await read(source, {})
+        for device in portview.entries(data, "devices")[:40] if state == "ok" else []:
+            if portview.mac(device.get("mac")) == switch:
+                continue
+            state_one, detail = await read(f"{space}__get_device_details", {"mac_address": device.get("mac")})
+            body = (detail.get("device") or detail.get("details") or detail) if state_one == "ok" else {}
+            uplink = body.get("uplink") or {}
+            if portview.mac(uplink.get("uplink_mac")) == switch and uplink.get("uplink_remote_port") == index:
+                attached.append({"mac": device.get("mac"), "name": device.get("name"),
+                                 **portview.uplink_conflict(uplink, port.get("speed"))})
+        report["adopted_devices_on_port"] = portview.listed(attached, source) if state == "ok" else portview.section(state, source)
         rows, seen_states, used = [], [], []
         for source in sorted(n for n in self.routes if n.endswith("__list_clients")):
             state, data = await read(source, {})

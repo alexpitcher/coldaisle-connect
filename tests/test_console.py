@@ -1,7 +1,12 @@
 """A person can do, review and undo a change in the browser, under the same rules as anyone else."""
+import os
+import tempfile
+import unittest
+
 import httpx
 
 from coldaisle_connect.console import make_console
+from coldaisle_connect.ledger import Ledger
 
 from test_change_safety import Base
 
@@ -47,3 +52,18 @@ class ConsoleTests(Base):
         self.assertEqual((await client.get("/", headers={"host": "attacker.example"})).status_code, 400)
         client.cookies.clear()
         self.assertEqual((await client.get("/")).status_code, 401)
+
+
+class ConsoleLockTests(unittest.TestCase):
+    def test_an_open_console_leaves_the_ledger_free_for_the_command_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "ops.db")
+            console_side = Ledger(path)
+            with self.assertRaises(BlockingIOError):
+                Ledger(path)
+            console_side.lend()
+            other = Ledger(path)
+            with self.assertRaises(BlockingIOError):
+                console_side.reclaim(0)
+            os.close(other.lock_fd)
+            console_side.reclaim(0)

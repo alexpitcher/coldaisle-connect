@@ -12,6 +12,8 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
 from starlette.routing import Route
 
+from ..refused import Refused
+
 NAME = {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}
 SECRETS = re.compile(
     r"(?i)(authorization:\s*\S+\s+\S+|bearer\s+[A-Za-z0-9._~+/=-]{12,}|(?:password|passwd|secret|token|api[_-]?key)"
@@ -50,6 +52,9 @@ class Api:
         if method not in self.methods:
             raise ValueError("method not permitted")
         response = await self.client.request(method, path, **options)
+        if response.status_code in (401, 403) and method != "GET":
+            # The upstream declined the caller, so nothing was changed.
+            raise Refused(f"{self.label} {response.status_code} {response.reason_phrase}")
         if response.status_code >= 400:
             raise RuntimeError(f"{self.label} {response.status_code} {response.reason_phrase}: {scrub(response.text, 600)}")
         if raw:

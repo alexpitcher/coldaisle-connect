@@ -660,15 +660,17 @@ class Gateway:
         state, data = await read(source, {"mac_address": switch})
         report["configuration"] = {**portview.override(data, index), "source": source} if state == "ok" else portview.section(state, source)
         rows, seen_states, used = [], [], []
-        for source in sorted(n for n in self.routes if n.endswith("__list_dhcp_leases")):
+        for source in sorted(n for n in self.routes if n.endswith("__list_clients")):
             state, data = await read(source, {})
+            if state == "ok" and not portview.places_clients(data):
+                state = "unsupported"  # this provider does not say which port a client is on
             seen_states.append(state)
             if state == "ok":
                 matched = portview.learned(data, switch, index, now)
                 rows += matched
                 used += [source] if matched else []
         report["learned_clients"] = portview.listed(rows, ", ".join(used) or None) if "ok" in seen_states else \
-            portview.section(seen_states[0] if seen_states else "unsupported")
+            portview.section(next((s for s in seen_states if s != "unsupported"), "unsupported"))
         source = f"{space}__list_devices"
         state, data = await read(source, {"status": "pending"})
         report["pending_devices"] = portview.listed(

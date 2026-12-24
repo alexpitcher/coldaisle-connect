@@ -4,6 +4,9 @@ Settings: DOCKER_HOST (unix:///var/run/docker.sock or http URL), SERVICES_CATALO
 
 Catalogue: {"services": {"game": {"container": "mc", "actions": ["start", "stop", "restart"],
                                   "commands": {"backup": ["/usr/local/bin/backup-mc"]}}}}
+With "everything": true every container on the engine can be listed, read, started, stopped, restarted,
+paused and removed. Containers still cannot be created and nothing can be run inside one.
+
 Callers choose a listed service and operation. They cannot supply an image, command, argument, mount
 or privilege. A command is a fixed program the operator named, run on this host without a shell.
 """
@@ -30,12 +33,14 @@ def demux(body):
 
 
 class Services:
-    def __init__(self, docker, services, wait_seconds=60):
-        self.docker = Api(docker, "Docker", ("GET", "POST"))
+    def __init__(self, docker, services, wait_seconds=60, everything=False):
+        self.everything = bool(everything)
+        self.docker = Api(docker, "Docker", ("GET", "POST", "DELETE") if self.everything else ("GET", "POST"))
         self.services, self.wait = services, wait_seconds
 
     def tools(self):
-        service = {"enum": sorted(self.services)}
+        service = ({"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"} if self.everything
+                   else {"enum": sorted(self.services)})
         out = [
             spec("list_services", "Listed services with state, health, image and what may be done to them"),
             spec("service_logs", "Recent log lines, with credentials removed", ["service"], service=service,
@@ -46,14 +51,26 @@ class Services:
             spec("restart_service", "Restart a listed service and check its health", ["service"], "destructive",
                  service=service),
         ]
+        if self.everything:
+            out += [spec("pause_service", "Freeze a container", ["service"], "write", service=service),
+                    spec("unpause_service", "Resume a paused container", ["service"], "write", service=service),
+                    spec("remove_service", "Delete a container. Its volumes are kept", ["service"], "destructive",
+                         service=service)]
         chores = sorted({c for s in self.services.values() for c in s.get("commands", {})})
         if chores:
             out.append(spec("run_chore", "Run a chore the operator defined for a service, such as backup or redeploy",
                             ["service", "chore"], "destructive", service=service, chore={"enum": chores}))
         return out
 
+    def entry(self, key):
+        if key in self.services:
+            return self.services[key]
+        if not self.everything:
+            raise Refused("that service is not listed")
+        return {"container": key, "actions": list(ACTIONS)}
+
     async def state(self, key):
-        found = await self.docker.get(f"/containers/{self.services[key]['container']}/json")
+        found = await self.docker.get(f"/containers/{self.entry(key)['container']}/json")
         state = found.get("State", {})
         config = found.get("Config", {})
         return {"service": key, "state": state.get("Status"), "health": state.get("Health", {}).get("Status"),
@@ -72,9 +89,9 @@ class Services:
             await asyncio.sleep(1)
 
     async def act(self, key, action):
-        if action not in self.services[key].get("actions", []):
+        if not self.everything and action not in self.entry(key).get("actions", []):
             raise Refused(f"{action} is not permitted for this service")
-        await self.docker.request("POST", f"/containers/{self.services[key]['container']}/{action}", raw=True)
+        await self.docker.request("POST", f"/containers/{self.entry(key)['container']}/{action}", raw=True)
         state = await self.settled(key)
         wanted = "exited" if action == "stop" else "running"
         return {**state, "ok": state["state"] == wanted and state["health"] in (None, "healthy")}
@@ -88,9 +105,25 @@ class Services:
                 except Exception as error:
                     state = {"service": key, "state": "unknown", "error": str(error)[:200]}
                 out.append({**state, "actions": entry.get("actions", []), "chores": sorted(entry.get("commands", {}))})
+            if self.everything:
+                known = {e["container"] for e in self.services.values()}
+                for found in await self.docker.get("/containers/json", all="true"):
+                    container = (found.get("Names") or ["/?"])[0].lstrip("/")
+                    if container not in known:
+                        out.append({"service": container, "state": found.get("State"), "image": found.get("Image"),
+                                    "actions": [*ACTIONS, "pause", "unpause", "remove"]})
             return out
         key = args["service"]
-        entry = self.services[key]
+        entry = self.entry(key)
+        if name in {"pause_service", "unpause_service", "remove_service"}:
+            if not self.everything:
+                raise Refused("unknown tool")
+            container = entry["container"]
+            if name == "remove_service":
+                await self.docker.request("DELETE", f"/containers/{container}", raw=True)
+                return {"service": key, "removed": True}
+            await self.docker.request("POST", f"/containers/{container}/{name.removesuffix('_service')}", raw=True)
+            return await self.state(key)
         if name == "service_logs":
             reply = await self.docker.request("GET", f"/containers/{entry['container']}/logs", raw=True,
                                               params={"stdout": 1, "stderr": 1, "tail": args.get("lines", 100)})
@@ -117,7 +150,8 @@ def from_environment(env):
         docker = client("http://docker", transport=httpx.AsyncHTTPTransport(uds=host[7:]))
     else:
         docker = client(host)
-    return Services(docker, catalogue(env, "SERVICES_CATALOGUE")["services"])
+    names = catalogue(env, "SERVICES_CATALOGUE")
+    return Services(docker, names.get("services", {}), everything=names.get("everything", False))
 
 
 if __name__ == "__main__":

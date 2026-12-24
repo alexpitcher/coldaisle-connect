@@ -23,7 +23,7 @@ against real equipment through the gateway; "CI" means against a disposable real
 | `ci` | Listed Jenkins jobs and GitHub workflows, runs and scrubbed logs | CI (Jenkins); GitHub: contract |
 | `inventory` | NetBox and Technitium DNS reconciliation; previewed record changes | CI (DNS real, NetBox stood in) |
 | `services` | Listed containers: health, logs, actions and named chores | CI |
-| `home` | Listed Home Assistant entities | CI |
+| `home` | Listed Home Assistant entities, or full control with `"everything": true` | CI |
 | `storage` | TrueNAS and Nextcloud health; no file access | Nextcloud: CI; TrueNAS: contract |
 | `vpn` | Tailscale devices and enrolment keys | contract |
 

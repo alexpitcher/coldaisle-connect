@@ -111,6 +111,8 @@ class Rule(Strict):
 
 class Backend(Strict):
     namespace: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
+    # What an operator calls this instance, to tell apart controllers that use the same local site name.
+    label: str | None = Field(default=None, max_length=80)
     url: str
     bearer_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
     headers: dict[str, str] = Field(default_factory=dict)

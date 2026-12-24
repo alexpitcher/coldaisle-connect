@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from mcp import types
 
 from coldaisle_connect.config import Config
+from coldaisle_connect import portview
 from coldaisle_connect.gateway import Gateway
 
 SWITCH = "aa:bb:cc:dd:ee:01"
@@ -74,3 +75,28 @@ class PortViewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unknown_port_is_not_invented(self):
         self.assertFalse((await self.view(port=7))["found"])
+
+
+class PortFactTests(unittest.TestCase):
+    def test_a_one_way_link_shows_zero_received_and_resets_are_not_deltas(self):
+        first = {"tx_bytes": 100, "rx_bytes": 0, "tx_packets": 5, "rx_packets": 0}
+        out = portview.counters(first, {"tx_bytes": 900, "rx_bytes": 0, "tx_packets": 1, "rx_packets": 0})
+        self.assertEqual(out["delta"], {"tx_bytes": 800, "rx_bytes": 0, "tx_packets": "counter_reset", "rx_packets": 0})
+        self.assertEqual(portview.counters({"up": False})["state"], "unsupported")
+
+    def test_vlans_are_named_and_a_default_port_is_not_guessed(self):
+        networks = [{"_id": "a", "name": "Users", "vlan": 30}, {"_id": "b", "name": "Servers", "vlan": 20},
+                    {"_id": "c", "name": "Guest", "vlan": 40}]
+        out = portview.vlans({"native_networkconf_id": "a", "excluded_networkconf_ids": ["c"]}, networks)
+        self.assertEqual((out["native"]["vlan"], [v["name"] for v in out["tagged"]]), (30, ["Servers"]))
+        self.assertEqual(portview.vlans({"native_networkconf_id": "a", "tagged_vlan_mgmt": "block_all"}, networks)["tagged"], [])
+        self.assertEqual(portview.vlans(None, networks)["state"], "empty")
+
+    def test_a_disagreeing_uplink_speed_is_flagged(self):
+        self.assertTrue(portview.uplink_conflict({"speed": 100}, 1000)["conflict"])
+        self.assertFalse(portview.uplink_conflict({"speed": 1000}, 1000)["conflict"])
+        self.assertEqual(portview.uplink_conflict({}, 1000), {"device_speed": "unknown"})
+
+    def test_a_down_link_reports_down_without_inventing_a_neighbour(self):
+        self.assertEqual(portview.find_port({"details": {"port_table": [{"port_idx": 3, "up": False}]}}, 3)["up"], False)
+        self.assertEqual(portview.neighbours({"details": {"lldp_table": []}}, 3), [])

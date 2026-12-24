@@ -45,3 +45,12 @@ class TwoInstallationTests(unittest.TestCase):
         self.assertEqual({t["label"] for t in found.values()}, {"North default", "South default"})
         for target in found.values():
             self.assertTrue(all(name.startswith(target["instance"] + "__") for name in target["actions"].values()))
+
+    def test_one_device_named_two_ways_is_one_target(self):
+        backend = config().backends[0]
+        first, second = list(backend.tools)[:2]
+        for rule in (backend.tools[first], backend.tools[second]):
+            rule.allowed_arguments = {}
+        backend.tools[first].fixed_arguments = {"mac": "AA:BB:CC:00:00:01"}
+        backend.tools[second].fixed_arguments = {"device_mac": "aa:bb:cc:00:00:01"}
+        self.assertEqual(len({k for k, t in inventory([backend]).items() if t["identity"].get("device_mac")}), 1)

@@ -10,11 +10,14 @@ from .policy import canonical
 
 IDENTIFIER = re.compile(r"(^|_)(id|mac|ids|macs|mac_address|device_mac|device|port_idx|port_idxs|vmid|site|node)$|^(object_type)$")
 
+SAME_ADDRESS = {"mac", "mac_address", "device_mac"}
+
 
 def identity(rule):
     pinned = {k: v for k, v in rule.fixed_arguments.items() if IDENTIFIER.search(k) and isinstance(v, (str, int))}
     pinned.update({k: v[0] for k, v in rule.allowed_arguments.items() if IDENTIFIER.search(k) and len(v) == 1})
-    return pinned
+    # Providers name a device's address differently; it is one target either way.
+    return {("device_mac" if k in SAME_ADDRESS else k): (v.lower() if k in SAME_ADDRESS else v) for k, v in pinned.items()}
 
 
 def target_id(namespace, pinned):

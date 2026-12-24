@@ -39,8 +39,9 @@ UniFi. Adding one follows "Add a provider" in the README, read-only first.
 
 `connect__wired_port` reads one switch port: link, byte rates and totals (with the change between two
 samples where the switch reports counters), native and tagged VLANs by name, LLDP, the last
-connection, clients the controller places there, adopted devices whose uplink is this port (flagging a
-disagreeing link speed) and pending devices. The forwarding table and spanning-tree state are not
+connection, clients the controller places there, the forwarding table, ARP entries and LLDP links where a
+monitoring system holds them, adopted devices whose uplink is this port (flagging a
+disagreeing link speed) and pending devices. Spanning-tree state is not
 reported by the pinned providers, so the view says unsupported. Some switch models report no totals.
 
 ## Targets and generic actions

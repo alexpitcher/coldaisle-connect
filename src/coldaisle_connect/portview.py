@@ -129,3 +129,16 @@ def override(data, index):
     keys = ("name", "portconf_id", "native_networkconf_id", "tagged_vlan_mgmt", "excluded_networkconf_ids",
             "poe_mode", "op_mode", "port_security_enabled")
     return section("ok", settings={k: found[k] for k in keys if k in found})
+
+
+def colon_mac(value):
+    digits = "".join(c for c in str(value or "").lower() if c in "0123456789abcdef")
+    return ":".join(digits[i:i + 2] for i in range(0, 12, 2)) if len(digits) == 12 else None
+
+
+def monitored_port(data, index):
+    """The monitoring system's record for a numbered port, only when exactly one matches."""
+    rows = [p for p in entries(data, "ports") if isinstance(p, dict)]
+    found = [p for p in rows if str(p.get("ifName", "")).rsplit("/", 1)[-1] == str(index) and "/" in str(p.get("ifName", ""))]
+    found = found or [p for p in rows if p.get("ifIndex") == index]
+    return found[0] if len(found) == 1 else None

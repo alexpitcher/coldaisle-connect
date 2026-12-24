@@ -34,3 +34,9 @@ by reviewed schema fingerprints. A credential for one is never visible to anothe
 
 Aruba Central, EdgeConnect and SRX have no adapter. Nothing here assumes they behave like Mist or
 UniFi. Adding one follows "Add a provider" in the README, read-only first.
+
+## Wired port evidence
+
+`connect__wired_port` reads one switch port: link, byte rates (optionally two samples), LLDP, the last
+connection, clients the controller last placed there, the port override and pending devices. Cumulative
+counters, the forwarding table and spanning-tree state are reported as unsupported by the pinned providers.

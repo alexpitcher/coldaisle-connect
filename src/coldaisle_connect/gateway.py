@@ -23,6 +23,7 @@ from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
+from . import portview
 from .refused import MARK
 from .summaries import with_attachment
 
@@ -546,6 +547,13 @@ class Gateway:
                 spec("connect__scheduled","List your scheduled writes and how they ended",{},[],True),
                 spec("connect__cancel_scheduled","Cancel a scheduled write that has not started",{"id":string},["id"],False),
             ]
+        if any(n.endswith("__get_port_stats") and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
+            result.append(spec("connect__wired_port",
+                "Read-only evidence about one switch port: link, byte rates, LLDP, clients last seen there, "
+                "configuration and pending devices, each with its source. sample_seconds takes a second rate reading",
+                {"switch_mac":{"type":"string","pattern":"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"},
+                 "port":{"type":"integer","minimum":1,"maximum":128},
+                 "sample_seconds":{"type":"integer","minimum":0,"maximum":10}},["switch_mac","port"],True))
         return result
 
     async def capabilities(self, scopes, subject):
@@ -602,6 +610,72 @@ class Gateway:
                 "matches": found[:50], "truncated": len(found) > 50, "conflicts": correlate.conflicts(found) + correlate.link_conflicts(near),
                 "duplicates": correlate.duplicates(found), "links": near[:100],
                 "sources_read": sources, "sources_unavailable": unavailable}
+
+    async def wired_port(self, switch, index, seconds, scopes, subject):
+        switch = portview.mac(switch)
+
+        async def read(name, args):
+            if name not in self.routes:
+                return "unsupported", None
+            if not self.permitted(name, self.routes[name][2], scopes, subject):
+                return "denied", None
+            result = await self.execute(name, args, scopes, subject)
+            data = None if result.isError else result_data(result)
+            return ("unavailable", None) if data is None else ("ok", data)
+
+        states = []
+        for name in sorted(n for n in self.routes if n.endswith("__get_port_stats")):
+            state, data = await read(name, {"mac_address": switch})
+            states.append(state)
+            port = portview.find_port(data, index) if state == "ok" else None
+            if port:
+                break
+        else:
+            return {"switch": switch, "port": index, "found": False, "sources": states or ["unsupported"],
+                    "note": "No permitted controller reported this switch and port"}
+        space = name.rsplit("__", 1)[0]
+        began = time.time()
+        samples = [portview.sample(port, began)]
+        if seconds:
+            await asyncio.sleep(seconds)  # the measurement interval, not a retry
+            state, later = await read(name, {"mac_address": switch})
+            again = portview.find_port(later, index) if state == "ok" else None
+            if again:
+                samples.append(portview.sample(again, time.time()))
+        now = time.time()
+        report = {"switch": switch, "port": index, "found": True, "observed_at": portview.stamp(now),
+                  "status": portview.section("ok", name, **{k: port.get(k, "unknown") for k in portview.PORT_FIELDS}),
+                  "rates": portview.section("ok", name, samples=samples),
+                  "cumulative_counters": portview.section("unsupported"),
+                  "forwarding_table": portview.section("unsupported"),
+                  "spanning_tree": portview.section("unsupported")}
+        last = port.get("last_connection")
+        report["last_connection"] = portview.section("empty", name) if not last else portview.section(
+            "ok", name, mac=last.get("mac"), ip=last.get("ip"), connected=last.get("connected"),
+            **({"last_seen": portview.stamp(last["last_seen"])} if last.get("last_seen") else {}))
+        source = f"{space}__get_lldp_neighbors"
+        state, data = await read(source, {"mac_address": switch})
+        report["lldp"] = portview.listed(portview.neighbours(data, index), source) if state == "ok" else portview.section(state, source)
+        source = f"{space}__get_switch_ports"
+        state, data = await read(source, {"mac_address": switch})
+        report["configuration"] = {**portview.override(data, index), "source": source} if state == "ok" else portview.section(state, source)
+        rows, seen_states, used = [], [], []
+        for source in sorted(n for n in self.routes if n.endswith("__list_dhcp_leases")):
+            state, data = await read(source, {})
+            seen_states.append(state)
+            if state == "ok":
+                matched = portview.learned(data, switch, index, now)
+                rows += matched
+                used += [source] if matched else []
+        report["learned_clients"] = portview.listed(rows, ", ".join(used) or None) if "ok" in seen_states else \
+            portview.section(seen_states[0] if seen_states else "unsupported")
+        source = f"{space}__list_devices"
+        state, data = await read(source, {"status": "pending"})
+        report["pending_devices"] = portview.listed(
+            [{k: d.get(k) for k in ("mac", "model", "ip", "name")} for d in portview.entries(data, "devices")],
+            source) if state == "ok" else portview.section(state, source)
+        report["note"] = "Empty sections and absent LLDP do not show that nothing is connected"
+        return report
 
     async def write_catalog(self, scopes, subject=None):
         catalog = []
@@ -768,6 +842,8 @@ class Gateway:
                     return await self.write_catalog(scopes, subject)
                 if name == "connect__find":
                     return await self.find(args["query"],scopes,subject)
+                if name == "connect__wired_port":
+                    return await self.wired_port(args["switch_mac"], args["port"], args.get("sample_seconds", 0), scopes, subject)
                 if name == "connect__reconcile":
                     return await self.reconcile(args["operation_id"],args["tool"],args["arguments"],scopes,subject)
                 if name == "connect__metrics":

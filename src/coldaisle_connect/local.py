@@ -14,12 +14,13 @@ from .gateway import Gateway
 from .ledger import Ledger
 
 ACTOR = "local-operator"
+LEDGER_WAIT_SECONDS = 60
 
 
 def open_gateway(path):
     config = load(path)
     ledger_path = config.ledger_path if config.ledger_path == ":memory:" else f"{config.ledger_path}.local"
-    return Gateway(config, ledger=Ledger(ledger_path))
+    return Gateway(config, ledger=Ledger(ledger_path, wait=LEDGER_WAIT_SECONDS))
 
 
 def scopes(config):

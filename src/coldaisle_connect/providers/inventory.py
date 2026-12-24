@@ -111,7 +111,10 @@ class Inventory:
                 if a["dns_name"] == name and ipaddress.ip_address(a["address"]) in prefix]
         if held:
             return {"name": name, "address": held[0], "applied": False, "note": "This name already has an address here"}
-        found = (await self.netbox.get("/api/ipam/prefixes/", prefix=str(prefix)))["results"]
+        try:
+            found = (await self.netbox.get("/api/ipam/prefixes/", prefix=str(prefix)))["results"]
+        except Exception as error:  # nothing has been written yet, so this is not an unknown outcome
+            raise Refused("NetBox did not let this token read that prefix") from error
         if len(found) != 1:
             raise Refused("NetBox does not hold exactly one prefix of that kind")
         path = f"/api/ipam/prefixes/{found[0]['id']}/available-ips/"

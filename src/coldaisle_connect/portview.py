@@ -59,6 +59,8 @@ def counters(first, second=None):
         # A counter that went backwards was reset or rolled over; a delta would be invented.
         out["delta"] = {k: second[k] - v if second.get(k, -1) >= v else "counter_reset" for k, v in totals.items()}
         out["totals"] = {k: second.get(k, v) for k, v in totals.items()}
+        if not any(v for v in out["delta"].values()):
+            out["note"] = "Unchanged totals can mean the controller has not refreshed them, not that no traffic passed"
     return out
 
 

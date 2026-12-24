@@ -316,6 +316,52 @@ class HomeTests(Upstream):
                 await home.run(name, {"entity": entity})
         self.assertNotIn("POST", [m for m, _ in self.methods()])
 
+    def full(self):
+        self.stored = {}
+
+        def handle(request):
+            path = request.url.path
+            if path.startswith("/api/config/"):
+                if request.method == "POST":
+                    self.stored[path] = json.loads(request.content)
+                elif request.method == "DELETE":
+                    self.stored.pop(path)
+                return self.stored.get(path, {})
+            if path.startswith("/api/services/"):
+                return [{"entity_id": "fan.bedroom", "state": "on"}]
+            return {"entity_id": "lock.front", "state": "locked", "attributes": {"percentage": 40, "access_token": "x"}}
+
+        return Home(self.client(handle), (), (), everything=True)
+
+    async def test_full_control_calls_services_and_edits_automations(self):
+        home = self.full()
+        done = await home.run("call_service", {"domain": "fan", "service": "set_percentage",
+                                               "data": {"entity_id": "fan.bedroom", "percentage": 40}})
+        self.assertEqual(done["changed"], [{"entity": "fan.bedroom", "state": "on"}])
+        seen = await home.run("entity_state", {"entity": "lock.front"})
+        self.assertEqual(seen["attributes"], {"percentage": 40})
+        self.assertTrue(seen["controllable"])
+        key = {"kind": "automation", "key": "123"}
+        self.assertTrue((await home.run("save_config", {**key, "config": {"alias": "Fan"}}))["verified"])
+        self.assertEqual(await home.run("get_config", key), {"alias": "Fan"})
+        await home.run("delete_config", key)
+        self.assertEqual(self.stored, {})
+
+    async def test_disruptive_services_need_the_destructive_tool(self):
+        home = self.full()
+        for domain, service in (("homeassistant", "restart"), ("hassio", "addon_stop"), ("shell_command", "anything")):
+            with self.assertRaises(ValueError):
+                await home.run("call_service", {"domain": domain, "service": service})
+        with self.assertRaises(ValueError):
+            await home.run("system_service", {"domain": "light", "service": "turn_on"})
+        risks = {t.name: t.annotations.destructiveHint for t in home.tools()}
+        self.assertTrue(risks["system_service"] and risks["delete_config"])
+        self.assertFalse(risks["call_service"])
+
+    async def test_without_full_control_there_is_no_general_service_call(self):
+        names = {t.name for t in self.build().tools()}
+        self.assertFalse(names & {"call_service", "system_service", "save_config", "delete_config"})
+
 
 class Socket:
     def __init__(self, results):

@@ -7,6 +7,8 @@ from coldaisle_connect.config import Rule
 from coldaisle_connect.gateway import Gateway
 from coldaisle_connect.summaries import attachment
 
+from test_change_safety import SCOPES, Base
+
 
 class AttachmentTests(unittest.TestCase):
     def test_wired_attachment_keeps_zero_and_marks_absent(self):
@@ -32,3 +34,18 @@ class SchemaTests(unittest.TestCase):
                     argument_descriptions={"kind": "only b"})
         self.assertEqual(Gateway.schema(tool, rule)["properties"]["kind"],
                          {"type": "string", "enum": ["b"], "description": "only b"})
+
+
+class AgreementTests(Base):
+    async def test_discovery_and_invocation_agree_under_different_grants(self):
+        self.build(grants={"viewer": ["lab__show"]})
+        for subject in ("operator", "viewer"):
+            tools = {t.name: t for t in await self.gateway.list_tools(SCOPES, subject)}
+            self.assertEqual("lab__rename" in tools, subject == "operator")
+            if subject == "operator":
+                advertised = tools["lab__rename"].inputSchema["properties"]["device"]
+                self.assertIn({"enum": ["ap"]}, advertised.get("allOf", [advertised]))
+                self.assertTrue((await self.call("lab__rename", {"device": "other", "label": "x"}, subject)).isError)
+            result = await self.call("lab__rename", {"device": "ap", "label": "x"}, subject)
+            self.assertEqual(result.isError, subject == "viewer")
+        self.assertEqual(len(self.device.writes), 1)

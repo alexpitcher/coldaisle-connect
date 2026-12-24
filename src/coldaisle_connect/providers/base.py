@@ -52,9 +52,9 @@ class Api:
         if method not in self.methods:
             raise ValueError("method not permitted")
         response = await self.client.request(method, path, **options)
-        if response.status_code in (401, 403) and method != "GET":
-            # The upstream declined the caller, so nothing was changed.
-            raise Refused(f"{self.label} {response.status_code} {response.reason_phrase}")
+        if 400 <= response.status_code < 500 and response.status_code != 408 and method != "GET":
+            # The upstream rejected the request, so nothing was changed. Its reason tells the caller what to fix.
+            raise Refused(f"{self.label} {response.status_code} {response.reason_phrase}: {scrub(response.text, 600)}")
         if response.status_code >= 400:
             raise RuntimeError(f"{self.label} {response.status_code} {response.reason_phrase}: {scrub(response.text, 600)}")
         if raw:

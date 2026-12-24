@@ -12,7 +12,7 @@ from .policy import canonical
 
 
 class Ledger:
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, wait=0):
         self.clock = clock
         self.lock_fd = None
         if path != ":memory:":
@@ -26,7 +26,15 @@ class Ledger:
             try:
                 if os.fstat(fd).st_mode & 0o077:
                     raise ValueError("ledger must be owner-only")
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                deadline = time.monotonic() + wait
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)  # another command holds the ledger; take turns
                 self.lock_fd = fd
             except BaseException:
                 os.close(fd)

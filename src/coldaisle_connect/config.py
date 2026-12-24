@@ -20,6 +20,10 @@ class Rule(Strict):
     fixed_arguments: dict[str, object] = Field(default_factory=dict)
     allowed_arguments: dict[str, list[object]] = Field(default_factory=dict)
     allow_plain_text: bool = False
+    # Replace the provider's argument help where the fixed and allowed arguments change what applies.
+    argument_descriptions: dict[str, str] = Field(default_factory=dict)
+    # A client summary that omits the wired or wireless attachment gets it from the full record.
+    client_attachment: bool = False
     correlate: bool = False  # include this read in connect__find
     schema_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     confirmation: Literal["plan", "direct"] = "plan"

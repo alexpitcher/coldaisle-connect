@@ -57,6 +57,10 @@ def neighbours(data, index):
             for n in entries(data, "lldp_table") if n.get("local_port_idx") == index]
 
 
+def places_clients(data):
+    return any(c.get("sw_mac") or c.get("last_uplink_mac") for c in entries(data, "clients"))
+
+
 def learned(data, switch, index, now):
     """Client records the controller last placed on this port. Not the switch forwarding table."""
     out = []

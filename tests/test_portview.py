@@ -15,8 +15,8 @@ REPLIES = {
     "get_lldp_neighbors": {"details": {"lldp_table": []}},
     "get_switch_ports": {"details": {"port_overrides": []}},
     "list_devices": {"devices": []},
-    "list_dhcp_leases": {"result": [{"mac": "m2", "last_uplink_mac": SWITCH, "last_uplink_remote_port": 2, "last_seen": 1},
-                                    {"mac": "m3", "last_uplink_mac": SWITCH, "last_uplink_remote_port": 9}]},
+    "list_clients": {"result": [{"mac": "m2", "sw_mac": SWITCH, "sw_port": 2, "last_seen": 1},
+                                {"mac": "m3", "sw_mac": SWITCH, "sw_port": 9}]},
 }
 
 
@@ -65,6 +65,12 @@ class PortViewTests(unittest.IsolatedAsyncioTestCase):
         view = await self.view(grants={"operator": ["site__get_port_stats"]})
         self.assertEqual(view["lldp"]["state"], "denied")
         self.assertEqual(view["learned_clients"]["state"], "denied")
+
+    async def test_a_client_list_without_ports_is_unsupported_not_empty(self):
+        kept = REPLIES["list_clients"]
+        self.addCleanup(REPLIES.__setitem__, "list_clients", kept)
+        REPLIES["list_clients"] = {"result": [{"mac": "m4"}]}
+        self.assertEqual((await self.view())["learned_clients"]["state"], "unsupported")
 
     async def test_an_unknown_port_is_not_invented(self):
         self.assertFalse((await self.view(port=7))["found"])

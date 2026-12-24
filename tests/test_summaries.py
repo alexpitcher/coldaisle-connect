@@ -49,3 +49,11 @@ class AgreementTests(Base):
             result = await self.call("lab__rename", {"device": "ap", "label": "x"}, subject)
             self.assertEqual(result.isError, subject == "viewer")
         self.assertEqual(len(self.device.writes), 1)
+
+    async def test_descriptions_name_tools_that_exist_including_plan_only_ones(self):
+        self.build(confirmation="plan")
+        rules = self.gateway.config.backends[0].tools
+        rules["show"].upstream_tool = "mist_show"
+        rules["rename"].description = "Call mist_show first"
+        catalog = await self.gateway.write_catalog(SCOPES, "operator")
+        self.assertEqual(catalog["tools"][0]["description"], "Call lab__show first")

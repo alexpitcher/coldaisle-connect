@@ -489,7 +489,7 @@ class Gateway:
                         found = await all_tools(session)
                 catalog = {t.name: t for t in found}
                 # 38: provider descriptions name their own tools; point them at the names exposed here.
-                public = {rule.upstream_tool or n: f"{backend.namespace}__{n}" for n, rule in backend.tools.items()}
+                public = self.public_names(backend, scopes, subject)
                 for name, rule in allowed.items():
                     tool = catalog.get(rule.upstream_tool or name)
                     if tool is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and rule.confirmation == "plan"):
@@ -679,6 +679,19 @@ class Gateway:
         report["note"] = "Empty sections and absent LLDP do not show that nothing is connected"
         return report
 
+    def public_names(self, backend, scopes, subject):
+        """Provider names a description may mention, as the names this caller can use."""
+        found = {}
+        for name, (_, original, rule) in self.routes.items():
+            if self.permitted(name, rule, scopes, subject):
+                upstream = rule.upstream_tool or original
+                found.setdefault(upstream, name)
+                # A provider may refer to a sibling by its own prefix even when the rule does not.
+                prefix = backend.namespace.split("_")[0] + "_"
+                found.setdefault(upstream if upstream.startswith(prefix) else prefix + upstream, name)
+        found.update({rule.upstream_tool or n: f"{backend.namespace}__{n}" for n, rule in backend.tools.items()})
+        return found
+
     async def write_catalog(self, scopes, subject=None):
         catalog = []
         for name, (backend, original, rule) in self.routes.items():
@@ -688,7 +701,9 @@ class Gateway:
                 async with asyncio.timeout(self.config.timeout_seconds):
                     async with self.connector(backend,self.config.timeout_seconds) as session:
                         tool = await self.lookup(session, original, rule)
-                        catalog.append({"name":name,"description":rule.description,"inputSchema":self.schema(tool,rule)})
+                        public = self.public_names(backend, scopes, subject)
+                        catalog.append({"name":name,"description":rename(rule.description, public),
+                                        "inputSchema":describe(self.schema(tool,rule), public)})
             except Exception:
                 LOG.warning("catalog_unavailable tool=%s",name)
         return {"tools":catalog}

@@ -100,3 +100,18 @@ class PortFactTests(unittest.TestCase):
     def test_a_down_link_reports_down_without_inventing_a_neighbour(self):
         self.assertEqual(portview.find_port({"details": {"port_table": [{"port_idx": 3, "up": False}]}}, 3)["up"], False)
         self.assertEqual(portview.neighbours({"details": {"lldp_table": []}}, 3), [])
+
+
+class ReservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_fixed_addresses_of_clients_on_the_port_are_reported(self):
+        gateway = Gateway.__new__(Gateway)
+        gateway.routes = {"site__list_dhcp_leases": None}
+
+        async def read(name, args):
+            return "ok", {"result": [
+                {"mac": "AA:BB:CC:00:00:01", "use_fixedip": True, "fixed_ip": "192.0.2.5"},
+                {"mac": "aa:bb:cc:00:00:02", "use_fixedip": True, "fixed_ip": "192.0.2.6"},
+                {"mac": "aa:bb:cc:00:00:03", "use_fixedip": False, "fixed_ip": "192.0.2.7"}]}
+
+        out = await gateway.reservations(["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:03"], read)
+        self.assertEqual([r["address"] for r in out["entries"]], ["192.0.2.5"])

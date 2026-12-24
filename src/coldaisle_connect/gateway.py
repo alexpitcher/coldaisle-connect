@@ -655,7 +655,6 @@ class Gateway:
                   "status": portview.section("ok", name, **{k: port.get(k, "unknown") for k in portview.PORT_FIELDS}),
                   "rates": portview.section("ok", name, samples=samples),
                   "cumulative_counters": portview.counters(port, newer),
-                  "forwarding_table": portview.section("unsupported"),
                   "spanning_tree": portview.section("unsupported")}
         last = port.get("last_connection")
         report["last_connection"] = portview.section("empty", name) if not last else portview.section(
@@ -675,6 +674,7 @@ class Gateway:
         attached = []
         source = f"{space}__list_devices"
         state, data = await read(source, {})
+        switches = portview.entries(data, "devices") if state == "ok" else []
         for device in portview.entries(data, "devices")[:40] if state == "ok" else []:
             if portview.mac(device.get("mac")) == switch:
                 continue
@@ -698,7 +698,8 @@ class Gateway:
         report["learned_clients"] = portview.listed(rows, ", ".join(used) or None) if "ok" in seen_states else \
             portview.section(next((s for s in seen_states if s != "unsupported"), "unsupported"))
         report["dhcp_reservations"] = await self.reservations({r.get("mac") for r in rows}, read)
-        report["arp_table"] = portview.section("unsupported", note="Client addresses above come from the controller, not an ARP table")
+        address = next((d.get("ip") for d in switches if portview.mac(d.get("mac")) == switch), None)
+        report.update(await self.monitored(address, index, read))
         source = f"{space}__list_devices"
         state, data = await read(source, {"status": "pending"})
         report["pending_devices"] = portview.listed(
@@ -772,6 +773,47 @@ class Gateway:
         if not name or self.denial(name, self.routes[name][2], scopes, subject) == "not_granted":
             return failure("Unknown target or action.")
         return await self.call(name, args.get("arguments", {}), scopes, subject)
+
+    async def monitored(self, address, index, read):
+        """Forwarding, ARP and LLDP evidence for one port from the monitoring system."""
+        def every(state, note=None):
+            extra = {"note": note} if note else {}
+            return {k: portview.section(state, **extra) for k in ("forwarding_table", "arp_table", "monitored_neighbours")}
+
+        source = next((n for n in sorted(self.routes) if n.endswith("__device_ports")), None)
+        if not source:
+            return every("unsupported")
+        space = source.rsplit("__", 1)[0]
+        if not address:
+            return every("unknown", "The controller reported no management address for this switch")
+        state, data = await read(source, {"hostname": address, "columns": "port_id,ifName,ifIndex", "limit": 200})
+        if state != "ok":
+            return every(state)
+        port = portview.monitored_port(data, index)
+        if not port:
+            return every("unsupported", "The monitoring system has no single matching port for this switch")
+        out = {}
+        state, data = await read(f"{space}__port_fdb", {"port_id": port["port_id"], "limit": 100})
+        macs = {}
+        for row in portview.entries(data, "macs") if state == "ok" else []:
+            found = portview.colon_mac(row.get("mac_address"))
+            if found:
+                macs[found] = max(str(row.get("updated_at") or ""), macs.get(found, ""))
+        out["forwarding_table"] = portview.listed([{"mac": m, "updated_at": t or "unknown"} for m, t in sorted(macs.items())][:50],
+                                                  f"{space}__port_fdb") if state == "ok" else portview.section(state)
+        addresses, states = [], []
+        for found in sorted(macs)[:10]:  # an uplink can hold hundreds; this view is about an edge port
+            state_one, data = await read(f"{space}__arp_search", {"query": found})
+            states.append(state_one)
+            addresses += sorted({(found, r.get("ipv4_address")) for r in portview.entries(data, "arp")}) if state_one == "ok" else []
+        out["arp_table"] = portview.listed([{"mac": m, "address": a} for m, a in dict.fromkeys(addresses)], f"{space}__arp_search") \
+            if "ok" in states else portview.section("empty" if not states else states[0])
+        state, data = await read(f"{space}__device_links", {"hostname": address, "limit": 200})
+        out["monitored_neighbours"] = portview.listed(
+            [{k: r.get(k) for k in ("protocol", "remote_hostname", "remote_port", "active")}
+             for r in portview.entries(data, "links") if r.get("local_port_id") == port["port_id"]],
+            f"{space}__device_links") if state == "ok" else portview.section(state)
+        return out
 
     async def reservations(self, macs, read):
         """Fixed addresses set for the clients on a port. A reservation is not evidence of a DHCP request."""

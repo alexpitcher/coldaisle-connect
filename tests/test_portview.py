@@ -115,3 +115,25 @@ class ReservationTests(unittest.IsolatedAsyncioTestCase):
 
         out = await gateway.reservations(["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:03"], read)
         self.assertEqual([r["address"] for r in out["entries"]], ["192.0.2.5"])
+
+
+class MonitoredPortTests(unittest.IsolatedAsyncioTestCase):
+    async def test_forwarding_and_arp_are_joined_for_the_matching_port_only(self):
+        gateway = Gateway.__new__(Gateway)
+        gateway.routes = {"mon__device_ports": None}
+
+        async def read(name, args):
+            if name.endswith("device_ports"):
+                return "ok", {"ports": [{"port_id": 7, "ifName": "1/1/2", "ifIndex": 2}, {"port_id": 8, "ifName": "1/1/12", "ifIndex": 12}]}
+            if name.endswith("port_fdb"):
+                self.assertEqual(args["port_id"], 7)
+                return "ok", {"macs": [{"mac_address": "aabbcc000001", "updated_at": "2026-01-01"}]}
+            if name.endswith("arp_search"):
+                return "ok", {"arp": [{"ipv4_address": "192.0.2.4"}]}
+            return "ok", {"links": [{"local_port_id": 7, "remote_hostname": "ap", "protocol": "lldp"}, {"local_port_id": 8}]}
+
+        out = await gateway.monitored("192.0.2.1", 2, read)
+        self.assertEqual(out["arp_table"]["entries"], [{"mac": "aa:bb:cc:00:00:01", "address": "192.0.2.4"}])
+        self.assertEqual([n["remote_hostname"] for n in out["monitored_neighbours"]["entries"]], ["ap"])
+        missing = await gateway.monitored("192.0.2.1", 5, read)
+        self.assertEqual(missing["forwarding_table"]["state"], "unsupported")

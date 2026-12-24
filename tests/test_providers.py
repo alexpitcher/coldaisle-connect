@@ -421,6 +421,29 @@ class FullControlTests(Upstream):
         self.assertTrue(risk["storage_delete"] and risk["storage_disrupt"])
         self.assertNotIn("storage_delete", {t.name for t in Storage(TrueNas("ws://x", "k")).tools()})
 
+    async def test_guest_size_changes_and_clones_are_opt_in_and_spare_protected_guests(self):
+        config = {"cores": 2}
+
+        def handle(request):
+            if request.url.path.endswith("/cluster/resources"):
+                return {"data": [{"vmid": 101, "node": "n", "type": "qemu"}, {"vmid": 125, "node": "n", "type": "qemu"}]}
+            if request.method == "PUT":
+                config["cores"] = int(dict(p.split("=") for p in request.content.decode().split("&"))["cores"])
+            return {"data": config}
+
+        pve = Proxmox(self.client(handle), protected=[125], everything=True)
+        done = await pve.run("update_guest", {"vmid": 101, "settings": {"cores": 4}})
+        self.assertTrue(done["verified"])
+        for name, args in (("update_guest", {"vmid": 125, "settings": {"cores": 4}}),
+                           ("update_guest", {"vmid": 101, "settings": {"args": "-x"}}),
+                           ("clone_guest", {"vmid": 101, "new_vmid": 125, "name": "x"})):
+            with self.assertRaises(ValueError):
+                await pve.run(name, args)
+        self.assertNotIn("update_guest", [t.name for t in Proxmox(self.client(handle)).tools()])
+
+        with self.assertRaises(ValueError):
+            await Proxmox(self.client(handle)).request("PUT", "/nodes/n/qemu/101/config")
+
 
 class Socket:
     def __init__(self, results):

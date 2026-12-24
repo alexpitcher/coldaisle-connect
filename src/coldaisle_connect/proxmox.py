@@ -4,6 +4,10 @@ It has no operation that deletes, rolls back or overwrites a guest, and none tha
 inside one. The only guest it creates is a restore into a number from PROXMOX_RESTORE_VMIDS that
 is not in use, and the only setting it changes is unplugging that restored guest's network.
 
+PROXMOX_EVERYTHING=true additionally allows changing a guest's size and labels, growing a disk and
+cloning a guest. There is still nothing that deletes, rolls back or runs a command inside a guest, and
+protected guests are still left alone.
+
 Settings: PROXMOX_URL, PROXMOX_TOKEN ("PVEAPIToken=user@realm!name=secret"), PROXMOX_CERT (the
 server certificate to pin, PEM) and optionally PROXMOX_RESTORE_VMIDS ("9000-9099"), PROXMOX_PROTECTED_VMIDS
 (comma separated, never powered or snapshotted) and MCP_PORT (default 8007). Listens on loopback only.
@@ -92,16 +96,35 @@ BACKUP_TOOLS = [
 ]
 
 
+# Settings that change size or labels only. Raw arguments, hooks, devices and passthrough stay out.
+SETTINGS = {"cores": {"type": "integer", "minimum": 1, "maximum": 256},
+            "sockets": {"type": "integer", "minimum": 1, "maximum": 8},
+            "memory": {"type": "integer", "minimum": 64}, "balloon": {"type": "integer", "minimum": 0},
+            "swap": {"type": "integer", "minimum": 0}, "name": TEXT, "hostname": TEXT, "onboot": {"type": "boolean"},
+            "description": {"type": "string", "maxLength": 8000}, "tags": {"type": "string", "maxLength": 500}}
+OPEN_TOOLS = [
+    spec("update_guest", "Change a guest's cores, memory, name, tags, description or start at boot. Some take effect "
+         "at the next restart", ["vmid", "settings"], "write", vmid=VMID,
+         settings={"type": "object", "properties": SETTINGS, "additionalProperties": False, "minProperties": 1}),
+    spec("grow_disk", "Make a guest disk larger. It cannot be shrunk again", ["vmid", "disk", "add_gb"], "write",
+         vmid=VMID, disk={"type": "string", "pattern": r"^(scsi|virtio|sata|ide|mp|rootfs)\d{0,2}$"},
+         add_gb={"type": "integer", "minimum": 1, "maximum": 2000}),
+    spec("clone_guest", "Make a full, powered-off copy of a guest under an unused number", ["vmid", "new_vmid", "name"],
+         "write", vmid=VMID, new_vmid=VMID, name=TEXT),
+]
+
+
 class Proxmox:
-    def __init__(self, client, restore_range=None, protected=()):
-        self.client = client
+    def __init__(self, client, restore_range=None, protected=(), everything=False):
+        self.client, self.everything = client, bool(everything)
         self.restore_range, self.protected = restore_range, set(protected)
 
     def tools(self):
-        return TOOLS + (BACKUP_TOOLS if self.restore_range else BACKUP_TOOLS[:1])
+        return TOOLS + (BACKUP_TOOLS if self.restore_range else BACKUP_TOOLS[:1]) + (OPEN_TOOLS if self.everything else [])
 
     async def request(self, method, path, **options):
-        if method not in {"GET", "POST"} and not (method == "PUT" and self.rehearsal(path)):
+        changeable = self.everything and re.fullmatch(r"/nodes/[^/]+/(?:qemu|lxc)/\d+/(?:config|resize)", path)
+        if method not in {"GET", "POST"} and not (method == "PUT" and (self.rehearsal(path) or changeable)):
             raise ValueError("method not permitted")
         response = await self.client.request(method, "/api2/json" + path, **options)
         if response.status_code >= 400:
@@ -127,6 +150,32 @@ class Proxmox:
             if item.get("vmid") == vmid:
                 return f"/nodes/{item['node']}/{item['type']}/{vmid}", item
         raise Refused(f"no guest has VMID {vmid}")
+
+    async def change(self, name, args, path, item):
+        if not self.everything:
+            raise Refused("unknown tool")
+        if name != "clone_guest" and args["vmid"] in self.protected:
+            raise Refused("that guest is protected and is not changed from here")
+        if name == "clone_guest":
+            new = args["new_vmid"]
+            if new in self.protected or any(g.get("vmid") == new for g in await self.get("/cluster/resources", type="vm")):
+                raise Refused("that number is in use; nothing is overwritten")
+            key = "hostname" if item["type"] == "lxc" else "name"
+            task = await self.request("POST", path + "/clone", data={"newid": new, key: args["name"], "full": 1})
+            return {"task": task, "node": item["node"], "vmid": new,
+                    "note": "Accepted, not finished. It keeps the source's addresses: check them before starting it."}
+        if name == "grow_disk":
+            task = await self.request("PUT", path + "/resize", data={"disk": args["disk"], "size": f"+{args['add_gb']}G"})
+            return {"task": task, "node": item["node"], "vmid": args["vmid"], "disk": args["disk"]}
+        settings = {k: int(v) if isinstance(v, bool) else v for k, v in args["settings"].items()}
+        if not settings or set(settings) - set(SETTINGS):
+            raise Refused("only size and label settings are changed here")
+        before = await self.get(path + "/config")
+        await self.request("PUT", path + "/config", data=settings)
+        after = await self.get(path + "/config")
+        return {"vmid": args["vmid"], "before": {k: before.get(k) for k in settings},
+                "after": {k: after.get(k) for k in settings},
+                "verified": all(str(after.get(k)) == str(v) for k, v in settings.items())}
 
     async def run(self, name, args):
         node = f"/nodes/{args.get('node')}"
@@ -174,6 +223,8 @@ class Proxmox:
         path, item = await self.guest(args["vmid"])
         if name in {"start_guest", "interrupt_guest", "create_snapshot"} and args["vmid"] in self.protected:
             raise Refused("that guest is protected and is not changed from here")
+        if name in {"update_guest", "grow_disk", "clone_guest"}:
+            return await self.change(name, args, path, item)
         if name == "start_guest" and self.restore_range and args["vmid"] in self.restore_range:
             if await self.linked(path):
                 raise Refused("a restored guest must have its network unplugged before it starts")
@@ -257,5 +308,5 @@ if __name__ == "__main__":
     low, _, high = os.environ.get("PROXMOX_RESTORE_VMIDS", "").partition("-")
     protected = [int(v) for v in os.environ.get("PROXMOX_PROTECTED_VMIDS", "").split(",") if v]
     uvicorn.run(make_app(Proxmox(client_from_environment(os.environ), range(int(low), int(high) + 1) if high else None,
-                                 protected)), host="127.0.0.1",
+                                 protected, os.environ.get("PROXMOX_EVERYTHING") == "true")), host="127.0.0.1",
                 port=int(os.environ.get("MCP_PORT", "8007")), access_log=False)

@@ -728,20 +728,21 @@ class Gateway:
                 return "unsupported", None
             if not self.permitted(name, self.routes[name][2], scopes, subject):
                 return "denied", None
-            result = await self.execute(name, arguments, scopes, subject)
+            result = await self.execute(name, arguments, scopes, subject, max_bytes=8_000_000)
             data = None if result.isError else result_data(result)
             return ("unavailable", None) if data is None else ("ok", data)
 
         found, absent = [], []
         for space in spaces:
             state, log = await read(f"{space}__list_events", {"hours": hours, "limit": 1000})
-            if state != "ok" or not isinstance(log, dict) or not isinstance(log.get("entries"), list):
+            events = log.get("events") if state == "ok" and isinstance(log, dict) else None
+            if not isinstance(events, list):
                 found.append({"source": space, "history": "unavailable" if state == "ok" else state})
                 continue
             state, data = await read(f"{space}__list_wlans", {})
             wlans = [w for w in portview.entries(data, "wlans") if isinstance(w, dict)
                      and wanted in (w.get("_id"), w.get("id"), w.get("name"))] if state == "ok" else []
-            report = wlanhistory.history(log["entries"], wanted, args.get("offset", 0), args.get("limit", 50))
+            report = wlanhistory.history(events, wanted, args.get("offset", 0), args.get("limit", 50))
             if not wlans and not report["clients_total"]:
                 absent.append(space)
                 continue
@@ -750,7 +751,7 @@ class Gateway:
                                      {"device_type": "ap", "include_details": True, "summary": False})
             aps = wlanhistory.live(portview.entries(data, "devices"), ids, {w.get("name") for w in wlans} - {None}) \
                 if state == "ok" else []
-            times = [e.get("timestamp") for e in log["entries"] if isinstance(e.get("timestamp"), (int, float))]
+            times = [e.get("timestamp") for e in events if isinstance(e.get("timestamp"), (int, float))]
             complete = log.get("window_fully_read") is True and log.get("more_available") is False
             found.append({"source": space, "configured": [{"id": w.get("_id") or w.get("id"), "name": w.get("name"),
                                                            "enabled": w.get("enabled")} for w in wlans],
@@ -1108,8 +1109,10 @@ class Gateway:
         key = (backend.namespace, canonical(keys))
         return self.locks.setdefault(key, asyncio.Lock())
 
-    async def execute(self,name,args,scopes,subject,op=None):
+    async def execute(self,name,args,scopes,subject,op=None,max_bytes=None):
         backend, original, rule = self.routes[name]
+        if max_bytes:  # a composite view reads more than it returns
+            rule = rule.model_copy(update={"output_max_bytes": max_bytes})
         sent = False
         changes = None
         state, note = "failed", "Validation rejected before dispatch"

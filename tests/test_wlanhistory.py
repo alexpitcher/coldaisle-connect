@@ -61,7 +61,7 @@ def replies(entries, wlan, more=False):
     return {"list_events": {"events": entries, "window_fully_read": not more, "more_available": more},
             "list_wlans": {"wlans": [{"_id": f"id-{wlan}", "name": wlan, "enabled": True}]},
             "list_devices": {"devices": [{"name": "ap-1", "vap_table": [
-                {"essid": wlan, "radio": "na", "num_sta": 0, "tx_bytes": 9, "rx_bytes": 0, "up": True}]}]}}
+                {"essid": wlan, "wlanconf_id": f"id-{wlan}", "radio": "na", "num_sta": 0, "tx_bytes": 9, "rx_bytes": 0, "up": True}]}]}}
 
 
 class ToolTests(unittest.IsolatedAsyncioTestCase):
@@ -79,6 +79,13 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
                          for i, (space, found) in enumerate(sites.items())]}), connector)
         self.addAsyncCleanup(gateway.shutdown)
         return await gateway.call("connect__wlan_history", args, ["connect.read"], "operator")
+
+    async def test_counters_may_come_from_another_provider_of_the_same_controller(self):
+        logs = replies(EVENTS, "guest")
+        radios = {"list_devices": logs.pop("list_devices")}
+        logs["list_devices"] = {"devices": [{"name": "ap-1"}]}
+        answer = await self.ask({"a_key": logs, "b_local": radios}, wlan="guest")
+        self.assertEqual(answer["sources"][0]["live_access_points"][0]["tx_bytes"], 9)
 
     async def test_a_log_larger_than_the_tool_output_limit_is_still_read(self):
         padded = [{**e, "message": "x" * 100_000} for e in EVENTS]

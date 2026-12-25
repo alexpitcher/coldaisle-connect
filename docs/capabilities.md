@@ -50,3 +50,11 @@ reported by the pinned providers, so the view says unsupported. Some switch mode
 stable ID and the instance's `label`. With a `target_id` it returns the actions, their argument schemas
 and why any are unavailable. `connect__act` runs one of them under the same rules as the named tool.
 Anything with no rule is not exposed in that deployment. Ungranted targets and actions are not described.
+
+## Wireless network history
+
+`connect__wlan_history` answers who used a WLAN, from the UniFi system log, whose client events name the
+WLAN. UniFi session records do not, so they are not used and a client's current SSID is never applied to
+its past. Sessions count when they end, the log read is capped by the provider (`window_complete` says
+whether it was), live AP counters are cumulative since the radio started, and each controller is reported
+on its own.

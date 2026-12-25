@@ -23,7 +23,7 @@ from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
-from . import portview, targets
+from . import portview, targets, wlanhistory
 from .refused import MARK
 from .summaries import with_attachment
 
@@ -560,6 +560,14 @@ class Gateway:
                 {"switch_mac":{"type":"string","pattern":"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$"},
                  "port":{"type":"integer","minimum":1,"maximum":128},
                  "sample_seconds":{"type":"integer","minimum":0,"maximum":10}},["switch_mac","port"],True))
+        if any(n.endswith("__list_events") and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
+            result.append(spec("connect__wlan_history",
+                "Who used a wireless network (WLAN ID or exact SSID) in the last hours: clients, finished sessions "
+                "with duration, traffic and signal, roams by AP and band, and live AP counters. Controllers are "
+                "reported separately; pass source to pick one",
+                {"wlan":{"type":"string","minLength":1,"maxLength":64},"hours":{"type":"integer","minimum":1,"maximum":720},
+                 "source":string,"offset":{"type":"integer","minimum":0},
+                 "limit":{"type":"integer","minimum":1,"maximum":200}},["wlan"],True))
         return result
 
     async def capabilities(self, scopes, subject):
@@ -707,6 +715,51 @@ class Gateway:
             source) if state == "ok" else portview.section(state, source)
         report["note"] = "Empty sections and absent LLDP do not show that nothing is connected"
         return report
+
+    async def wlan_history(self, args, scopes, subject):
+        wanted, hours = args["wlan"], args.get("hours", 24)
+        spaces = sorted(n.rsplit("__", 1)[0] for n, (_, _, rule) in self.routes.items()
+                        if n.endswith("__list_events") and self.permitted(n, rule, scopes, subject))
+        if args.get("source"):
+            spaces = [s for s in spaces if s == args["source"]]
+
+        async def read(name, arguments):
+            if name not in self.routes:
+                return "unsupported", None
+            if not self.permitted(name, self.routes[name][2], scopes, subject):
+                return "denied", None
+            result = await self.execute(name, arguments, scopes, subject)
+            data = None if result.isError else result_data(result)
+            return ("unavailable", None) if data is None else ("ok", data)
+
+        found, absent = [], []
+        for space in spaces:
+            state, log = await read(f"{space}__list_events", {"hours": hours, "limit": 1000})
+            if state != "ok" or not isinstance(log, dict) or not isinstance(log.get("entries"), list):
+                found.append({"source": space, "history": "unavailable" if state == "ok" else state})
+                continue
+            state, data = await read(f"{space}__list_wlans", {})
+            wlans = [w for w in portview.entries(data, "wlans") if isinstance(w, dict)
+                     and wanted in (w.get("_id"), w.get("id"), w.get("name"))] if state == "ok" else []
+            report = wlanhistory.history(log["entries"], wanted, args.get("offset", 0), args.get("limit", 50))
+            if not wlans and not report["clients_total"]:
+                absent.append(space)
+                continue
+            ids = {w.get("_id") or w.get("id") for w in wlans} - {None}
+            state, data = await read(f"{space}__list_devices",
+                                     {"device_type": "ap", "include_details": True, "summary": False})
+            aps = wlanhistory.live(portview.entries(data, "devices"), ids, {w.get("name") for w in wlans} - {None}) \
+                if state == "ok" else []
+            times = [e.get("timestamp") for e in log["entries"] if isinstance(e.get("timestamp"), (int, float))]
+            complete = log.get("window_fully_read") is True and log.get("more_available") is False
+            found.append({"source": space, "configured": [{"id": w.get("_id") or w.get("id"), "name": w.get("name"),
+                                                           "enabled": w.get("enabled")} for w in wlans],
+                          "window_hours": hours, "window_complete": complete,
+                          "log_read_back_to": wlanhistory.stamp(min(times, default=None)),
+                          **report, "live_access_points": aps,
+                          "live_access_points_state": "ok" if aps else "unavailable" if state != "ok" else "none_reported"})
+        return {"wlan": wanted, "sources": found, "not_found_in": absent, "notes": wlanhistory.NOTES,
+                **({} if spaces else {"note": "No permitted controller offers an event log"})}
 
     def public_names(self, backend, scopes, subject):
         """Provider names a description may mention, as the names this caller can use."""
@@ -1004,6 +1057,8 @@ class Gateway:
                     return await self.act(args, scopes, subject)
                 if name == "connect__wired_port":
                     return await self.wired_port(args["switch_mac"], args["port"], args.get("sample_seconds", 0), scopes, subject)
+                if name == "connect__wlan_history":
+                    return await self.wlan_history(args, scopes, subject)
                 if name == "connect__reconcile":
                     return await self.reconcile(args["operation_id"],args["tool"],args["arguments"],scopes,subject)
                 if name == "connect__metrics":

@@ -762,10 +762,15 @@ class Gateway:
                 absent.append(space)
                 continue
             ids = {w.get("_id") or w.get("id") for w in wlans} - {None}
-            state, data = await read(f"{space}__list_devices",
-                                     {"device_type": "ap", "include_details": True, "summary": False})
-            aps = wlanhistory.live(portview.entries(data, "devices"), ids, {w.get("name") for w in wlans} - {None}) \
-                if state == "ok" else []
+            # Radio counters may come from a different provider for the same controller than the log.
+            # WLAN IDs are unique to a controller, so matching on them cannot mix sites.
+            aps, state = [], "unsupported"
+            for source in sorted(n for n in self.routes if n.endswith("__list_devices")) if ids else []:
+                state_one, data = await read(source, {"device_type": "ap", "include_details": True, "summary": False})
+                aps = wlanhistory.live(portview.entries(data, "devices"), ids) if state_one == "ok" else []
+                state = "ok" if state_one == "ok" else state
+                if aps:
+                    break
             times = [e.get("timestamp") for e in events if isinstance(e.get("timestamp"), (int, float))]
             complete = log.get("window_fully_read") is True and log.get("more_available") is False
             found.append({"source": space, "configured": [{"id": w.get("_id") or w.get("id"), "name": w.get("name"),
@@ -773,7 +778,7 @@ class Gateway:
                           "window_hours": hours, "window_complete": complete,
                           "log_read_back_to": wlanhistory.stamp(min(times, default=None)),
                           **report, "live_access_points": aps,
-                          "live_access_points_state": "ok" if aps else "unavailable" if state != "ok" else "none_reported"})
+                          "live_access_points_state": "ok" if aps else "none_reported" if state == "ok" else "unavailable"})
         return {"wlan": wanted, "sources": found, "not_found_in": absent, "notes": wlanhistory.NOTES,
                 **({} if spaces else {"note": "No permitted controller offers an event log"})}
 

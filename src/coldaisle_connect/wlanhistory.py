@@ -85,12 +85,12 @@ def history(events, wanted, offset=0, limit=50):
             "events_without_a_wlan": unattributed}
 
 
-def live(devices, ids, names):
+def live(devices, ids):
     """Current access point counters for the WLAN. Cumulative since the radio last started."""
     out = []
     for device in devices:
         for vap in (device.get("vap_table") or []) if isinstance(device, dict) else []:
-            if vap.get("wlanconf_id") in ids or vap.get("essid") in names:
+            if vap.get("wlanconf_id") in ids:
                 out.append({"ap": device.get("name") or device.get("mac"), "band": BANDS.get(vap.get("radio"), vap.get("radio")),
                             "up": known(vap.get("up")), "associated_now": known(vap.get("num_sta")),
                             "satisfaction": vap.get("satisfaction") if vap.get("num_sta") else "unknown",

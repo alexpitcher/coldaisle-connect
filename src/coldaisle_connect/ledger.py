@@ -105,6 +105,13 @@ class Ledger:
           (self.actor(subject), binding, self.clock())).fetchone()
         return row is not None
 
+    def hold(self, op, subject, tool, binding, until):
+        """Keep a reviewed plan, unconsumed, while someone decides on it."""
+        cursor = self.db.execute("""UPDATE operations SET expires=?, updated=?
+          WHERE id=? AND actor=? AND tool=? AND binding=? AND state='planned' AND expires>?""",
+          (until, self.clock(), op, self.actor(subject), tool, binding, self.clock()))
+        return cursor.rowcount == 1
+
     def claim(self, op, subject, tool, binding):
         now = self.clock()
         cursor = self.db.execute("""UPDATE operations SET state='running', updated=?

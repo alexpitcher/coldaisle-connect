@@ -45,7 +45,7 @@ async def call(path, name, arguments, confirmed):
         if route and route[2].risk != "read":
             if not confirmed:
                 return {"error": "this changes live equipment; review the arguments, then repeat with --yes"}, 1
-            if route[2].confirmation == "plan":
+            if gateway.planned(name):
                 plan = await gateway.call("connect__plan", {"tool": name, "arguments": arguments}, allowed, ACTOR)
                 if not isinstance(plan, dict):
                     return plan.model_dump(mode="json", exclude_none=True), 1
@@ -55,6 +55,17 @@ async def call(path, name, arguments, confirmed):
         if isinstance(result, dict):
             return result, 0
         return result.model_dump(mode="json", exclude_none=True), int(result.isError)
+    finally:
+        await gateway.shutdown()
+
+
+async def approvals(path, action, request=None):
+    gateway = open_gateway(path)
+    try:
+        if action == "approvals":
+            return {"requests": gateway.approvals.listing()}, 0
+        result = gateway.decide(request, action == "approve", scopes(gateway.config), ACTOR)
+        return result, int("error" in result)
     finally:
         await gateway.shutdown()
 

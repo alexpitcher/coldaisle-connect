@@ -136,7 +136,7 @@ def main():
     sm.add_argument("--token-env",default="CONNECT_ACCESS_TOKEN")
     lc = commands.add_parser("local",help="Use the gateway host's own config and credentials; no token needed")
     lc.add_argument("--config",required=True)
-    lc.add_argument("local_action",choices=["list","call","history"])
+    lc.add_argument("local_action",choices=["list","call","history","approvals","approve","reject"])
     lc.add_argument("tool",nargs="?"); lc.add_argument("--arguments",help="JSON file or '-' for stdin")
     lc.add_argument("--yes",action="store_true",help="Required for tools that change equipment")
     for action in ("list","call","plan","apply","status","operations"):
@@ -169,6 +169,12 @@ def main():
             if ns.local_action == "history":
                 print_json(local.history(ns.config))
                 return 0
+            if ns.local_action in {"approvals", "approve", "reject"}:
+                if ns.local_action != "approvals" and not ns.tool:
+                    raise ValueError("name the operation")
+                data, code = asyncio.run(local.approvals(ns.config, ns.local_action, ns.tool))
+                print_json(data)
+                return code
             if ns.local_action == "list":
                 print_json(asyncio.run(local.list_tools(ns.config)))
                 return 0

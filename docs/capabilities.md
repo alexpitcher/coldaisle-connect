@@ -51,6 +51,20 @@ stable ID and the instance's `label`. With a `target_id` it returns the actions,
 and why any are unavailable. `connect__act` runs one of them under the same rules as the named tool.
 Anything with no rule is not exposed in that deployment. Ungranted targets and actions are not described.
 
+## Operator approvals
+
+List tool name patterns in `approval_required` to make those writes wait for a person. A hosted caller
+plans and applies as usual and gets back `approval: pending` with the operation ID. The operator releases
+or rejects it in the console (`/approvals`) or with `local approve|reject ID`, and the running service then
+executes it without another chat turn. No MCP tool can approve, and nobody approves their own request.
+The gateway host's own operator is the approver, so their applies are not queued.
+
+An approval is bound to the requester, the exact arguments, the tool policy and, where the tool has a
+readback, the starting state; a change to any of these fails it. It expires after `approval_ttl_seconds`,
+can be revoked before it runs, is consumed before dispatch and is never resent after a restart. Requests
+and decisions are kept in an audit table beside the ledger; arguments are erased once a request is over.
+Forbidden writes are refused before they can be queued.
+
 ## Wireless network history
 
 `connect__wlan_history` answers who used a WLAN, from the UniFi system log, whose client events name the

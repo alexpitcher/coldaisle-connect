@@ -197,6 +197,9 @@ class Config(Strict):
     destructive_enabled: bool = False
     timeout_seconds: int = Field(default=30, ge=1, le=90)
     ledger_path: str = "operations.local.db"
+    # Writes matching these names (shell patterns) wait for an operator to release them.
+    approval_required: list[str] = Field(default_factory=list)
+    approval_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
     max_running_writes: int = Field(default=16, ge=1, le=100)
     write_wait_seconds: float = Field(default=20, ge=0, le=60)  # then answer "running" and finish in the background
     plan_ttl_seconds: int = Field(default=300, ge=10, le=3600)

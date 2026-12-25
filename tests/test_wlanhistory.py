@@ -58,7 +58,7 @@ class Controller:
 
 
 def replies(entries, wlan, more=False):
-    return {"list_events": {"entries": entries, "window_fully_read": not more, "more_available": more},
+    return {"list_events": {"events": entries, "window_fully_read": not more, "more_available": more},
             "list_wlans": {"wlans": [{"_id": f"id-{wlan}", "name": wlan, "enabled": True}]},
             "list_devices": {"devices": [{"name": "ap-1", "vap_table": [
                 {"essid": wlan, "radio": "na", "num_sta": 0, "tx_bytes": 9, "rx_bytes": 0, "up": True}]}]}}
@@ -79,6 +79,11 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
                          for i, (space, found) in enumerate(sites.items())]}), connector)
         self.addAsyncCleanup(gateway.shutdown)
         return await gateway.call("connect__wlan_history", args, ["connect.read"], "operator")
+
+    async def test_a_log_larger_than_the_tool_output_limit_is_still_read(self):
+        padded = [{**e, "message": "x" * 100_000} for e in EVENTS]
+        answer = await self.ask({"one": replies(padded, "guest")}, wlan="guest")
+        self.assertEqual(answer["sources"][0]["clients_total"], 2)
 
     async def test_the_same_name_at_two_sites_is_not_merged(self):
         answer = await self.ask({"one": replies(EVENTS, "guest"), "two": replies(EVENTS[:2], "guest", more=True),

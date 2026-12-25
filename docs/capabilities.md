@@ -64,3 +64,11 @@ readback, the starting state; a change to any of these fails it. It expires afte
 can be revoked before it runs, is consumed before dispatch and is never resent after a restart. Requests
 and decisions are kept in an audit table beside the ledger; arguments are erased once a request is over.
 Forbidden writes are refused before they can be queued.
+
+## Wireless network history
+
+`connect__wlan_history` answers who used a WLAN, from the UniFi system log, whose client events name the
+WLAN. UniFi session records do not, so they are not used and a client's current SSID is never applied to
+its past. Sessions count when they end, the log read is capped by the provider (`window_complete` says
+whether it was), live AP counters are cumulative since the radio started, and each controller is reported
+on its own.

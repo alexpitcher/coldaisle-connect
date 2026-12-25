@@ -6,9 +6,11 @@ import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from mcp import types
 
 from coldaisle_connect.config import Config
+from coldaisle_connect.console import make_console
 from coldaisle_connect.gateway import Gateway
 from coldaisle_connect.policy import fingerprint
 
@@ -156,6 +158,22 @@ class ApprovalTests(Case):
             gateway.approvals.interrupted()
             await gateway.run_approved()
             self.assertEqual((platforms["apps"].sent, gateway.approvals.get(op)["state"]), ([], "unknown"))
+
+
+class ConsoleApprovalTests(Case):
+    async def test_the_operator_releases_a_deployment_from_the_console(self):
+        gateway, platforms = self.build()
+        op, _, _ = await self.propose(gateway)
+        token = "t" * 32
+        browser = httpx.AsyncClient(transport=httpx.ASGITransport(app=make_console(gateway, token)),
+                                    base_url="http://127.0.0.1")
+        self.addAsyncCleanup(browser.aclose)
+        await browser.get(f"/?token={token}")
+        self.assertIn("Approve and run", (await browser.get("/approvals")).text)
+        self.assertEqual((await browser.post("/decide", data={"id": op, "approve": "1"})).status_code, 403)
+        await browser.post("/decide", data={"csrf": token, "id": op, "approve": "1"})
+        await gateway.run_approved()
+        self.assertEqual(len(platforms["apps"].sent), 1)
 
 
 if __name__ == "__main__":

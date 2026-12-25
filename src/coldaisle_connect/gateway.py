@@ -22,6 +22,7 @@ from mcp.client.streamable_http import streamable_http_client
 from . import correlate
 from .config import Config, Backend, Rule
 from .ledger import Ledger
+from .approvals import Approvals
 from .policy import fingerprint, check_nested, project, resolve, canonical, local_schema, matches, pointer_parts
 from . import portview, targets
 from .refused import MARK
@@ -373,6 +374,8 @@ class Gateway:
         self.config = configuration
         self.connector = connector
         self.ledger = ledger or Ledger(configuration.ledger_path)
+        base = configuration.ledger_path
+        self.approvals = Approvals(base if base == ":memory:" else f"{base}.approvals", self.ledger.clock)
         self.tasks = set()
         self.timings = deque(maxlen=2000)
         self.locks = {}
@@ -430,6 +433,13 @@ class Gateway:
                 marker.touch(mode=0o644)
             else:
                 marker.unlink(missing_ok=True)
+
+    def needs_approval(self, name):
+        return self.routes[name][2].risk != "read" and any(fnmatchcase(name, p) for p in self.config.approval_required)
+
+    def planned(self, name):
+        """A write that goes through connect__plan and connect__apply."""
+        return self.routes[name][2].confirmation == "plan" or self.needs_approval(name)
 
     def permitted(self, name, rule, scopes, subject=None):
         return self.denial(name, rule, scopes, subject) is None
@@ -492,7 +502,7 @@ class Gateway:
                 public = self.public_names(backend, scopes, subject)
                 for name, rule in allowed.items():
                     tool = catalog.get(rule.upstream_tool or name)
-                    if tool is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and rule.confirmation == "plan"):
+                    if tool is None or not self.check_annotation(tool, rule) or (rule.risk != "read" and self.planned(f"{backend.namespace}__{name}")):
                         continue
                     try:
                         schema = self.schema(tool, rule)
@@ -528,7 +538,7 @@ class Gateway:
         if any(r.correlate and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
             result.append(spec("connect__find","Find a device or client by MAC, name or IP across all providers, with sources and disagreements",
                                {"query":{"type":"string","minLength":2,"maxLength":64}},["query"],True))
-        if any(r.risk != "read" and r.confirmation == "plan" and self.permitted(n, r, scopes, subject)
+        if any(r.risk != "read" and self.planned(n) and self.permitted(n, r, scopes, subject)
                for n,(_,_,r) in self.routes.items()):
             result += [
                 spec("connect__write_catalog","List permitted plan-required write tools and their argument schemas",{},[],True),
@@ -537,6 +547,11 @@ class Gateway:
                      {"operation_id":string,"tool":string,"arguments":args,"background":{"type":"boolean"},
                       "after":{**string,"description":"Apply only if this earlier operation succeeded"}},
                      ["operation_id","tool","arguments"],False),
+            ]
+        if any(self.needs_approval(n) and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
+            result += [
+                spec("connect__approvals","Your requests waiting for, or decided by, an operator",{},[],True),
+                spec("connect__revoke_approval","Withdraw your request before it runs",{"operation_id":string},["operation_id"],False),
             ]
         if any(r.risk != "read" and self.permitted(n, r, scopes, subject) for n,(_,_,r) in self.routes.items()):
             result += [
@@ -834,7 +849,7 @@ class Gateway:
     async def write_catalog(self, scopes, subject=None):
         catalog = []
         for name, (backend, original, rule) in self.routes.items():
-            if rule.risk == "read" or rule.confirmation != "plan" or not self.permitted(name, rule, scopes, subject):
+            if rule.risk == "read" or not self.planned(name) or not self.permitted(name, rule, scopes, subject):
                 continue
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
@@ -873,7 +888,7 @@ class Gateway:
 
     async def plan(self, name, args, scopes, subject):
         route = self.routes.get(name)
-        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(name,route[2],scopes,subject):
+        if not route or route[2].risk == "read" or not self.planned(name) or not self.permitted(name,route[2],scopes,subject):
             return failure("Write plan not permitted.")
         backend, original, rule = route
         try:
@@ -891,9 +906,9 @@ class Gateway:
         except Exception as error:
             return failure("Plan rejected: schema, scope or target validation failed." + explain(error))
 
-    async def apply(self, op, name, args, scopes, subject, background=False):
+    async def apply(self, op, name, args, scopes, subject, background=False, approved=False):
         route = self.routes.get(name)
-        if not route or route[2].risk == "read" or route[2].confirmation != "plan" or not self.permitted(name,route[2],scopes,subject):
+        if not route or route[2].risk == "read" or not self.planned(name) or not self.permitted(name,route[2],scopes,subject):
             return failure("Write not permitted.")
         if background and len(self.tasks) >= self.config.max_background_operations:
             return failure("Background capacity exhausted; the plan was not consumed.")
@@ -908,6 +923,8 @@ class Gateway:
                         baseline = await self.current(session,backend,rule,merged)
             except Exception:
                 return failure("Could not read current state; the plan was not consumed.")
+        if self.needs_approval(name) and subject != self.operator and not approved:
+            return self.request_approval(op, name, args, scopes, subject, baseline)
         if not self.ledger.claim(op,subject,name,self.binding(name,rule,args,baseline)):
             return failure("Plan expired, already used, differs from reviewed arguments, belongs to another actor, or the device changed since it was planned.")
         if background:
@@ -916,6 +933,63 @@ class Gateway:
             task.add_done_callback(self.tasks.discard)
             return {"operation_id":op,"status":"running"}
         return await self.settle(op,name,args,scopes,subject)
+
+    # The person at the gateway host. Their own apply is the approval; no hosted caller has this identity.
+    operator = "local-operator"
+
+    def request_approval(self, op, name, args, scopes, subject, baseline):
+        existing = self.approvals.get(op)
+        if existing and existing["requester"] == self.ledger.actor(subject):
+            return self.approval_status(existing)
+        binding = self.binding(name, self.routes[name][2], args, baseline)
+        seconds = self.config.approval_ttl_seconds
+        if not self.ledger.hold(op, subject, name, binding, self.ledger.clock() + seconds):
+            return failure("Plan expired, already used, differs from reviewed arguments, belongs to another actor, or the device changed since it was planned.")
+        plan = {"tool": name, "risk": self.routes[name][2].risk, "arguments": redact(args)}
+        if baseline is not None:
+            plan["changes"] = baseline
+        self.approvals.add(op, self.ledger.actor(subject), subject, scopes, name, args, plan, binding,
+                           self.ledger.clock() + seconds)
+        return self.approval_status(self.approvals.get(op))
+
+    def approval_status(self, request):
+        answer = {"operation_id": request["id"], "approval": request["state"], "note": request["note"]}
+        if request["state"] == "pending":
+            answer["next_step"] = ("Ask the operator to approve this operation in the console. It then runs by itself; "
+                                   "do not send it again. Check it with connect__operation_status.")
+        return answer
+
+    def decide(self, request_id, approve, scopes, approver):
+        """Operator surfaces only: no MCP tool reaches this."""
+        request = self.approvals.get(request_id)
+        route = request and self.routes.get(request["tool"])
+        if not route:
+            return {"error": "no such request"}
+        if self.ledger.actor(approver) == request["requester"]:
+            return {"error": "a requester cannot approve their own request"}
+        if not self.permitted(request["tool"], route[2], scopes, approver):
+            return {"error": "you are not permitted to use this tool, so you cannot release it"}
+        if not self.approvals.move(request_id, "approved" if approve else "rejected", ("pending",), approver, live=True):
+            return {"error": f"not pending: {self.approvals.get(request_id)['state']}"}
+        return {"operation_id": request_id, "approval": "approved" if approve else "rejected"}
+
+    async def run_approved(self):
+        """Dispatch what an operator released, rechecking policy and current state."""
+        for job in self.approvals.take_approved():
+            try:
+                result = await self.apply(job["id"], job["tool"], json.loads(job["arguments"]),
+                                          json.loads(job["scopes"]), job["subject"], approved=True)
+                record = self.ledger.get(job["id"], job["subject"])
+                state = record["state"] if record else "failed"
+                if state == "running":
+                    state, note = "unknown", "Still running; inspect live state"
+                elif state not in ("succeeded", "failed", "unknown"):
+                    state, note = "failed", " ".join(getattr(b, "text", "") for b in result.content)
+                else:
+                    note = record["note"]
+                self.approvals.move(job["id"], state, ("dispatched",), "service", note)
+            except Exception:
+                self.approvals.move(job["id"], "unknown", ("dispatched",), "service", "Outcome unknown; inspect live state")
 
     async def settle(self, op, name, args, scopes, subject):
         """Run a recorded write as its own task, so a client that gives up does not interrupt it."""
@@ -935,7 +1009,7 @@ class Gateway:
         if not route or route[2].risk == "read" or not self.permitted(name, route[2], scopes, subject):
             return failure("Write not permitted.")
         plan = None
-        if route[2].confirmation == "plan":
+        if self.planned(name):
             plan = args.get("operation_id")
             record = plan and self.ledger.get(plan, subject)
             if not record or record["tool"] != name or record["state"] != "planned":
@@ -959,10 +1033,12 @@ class Gateway:
                 self.ledger.finish_scheduled(job["id"], "failed", "Outcome unknown; inspect live state")
 
     async def scheduler(self):
-        """The service's own timer for scheduled writes."""
+        """The service's own timer for scheduled writes and released approvals."""
+        self.approvals.interrupted()
         while True:
+            await self.run_approved()
             await self.run_due()
-            await asyncio.sleep(20)
+            await asyncio.sleep(2)
 
     async def reconcile(self, op, name, args, scopes, subject):
         """Read live state for an uncertain write. It never writes."""
@@ -991,7 +1067,19 @@ class Gateway:
             try:
                 jsonschema.validate(args,allowed[name].inputSchema)
                 if name == "connect__operation_status":
-                    return self.ledger.get(args["operation_id"],subject) or failure("Operation not found.")
+                    record = self.ledger.get(args["operation_id"],subject)
+                    waiting = record and self.approvals.get(record["id"])
+                    if waiting:
+                        record["approval"] = waiting["state"]
+                        record["approval_note"] = waiting["note"]
+                    return record or failure("Operation not found.")
+                if name == "connect__approvals":
+                    return {"requests": self.approvals.listing(self.ledger.actor(subject))}
+                if name == "connect__revoke_approval":
+                    request = self.approvals.get(args["operation_id"])
+                    mine = request and request["requester"] == self.ledger.actor(subject)
+                    return {"revoked": bool(mine) and self.approvals.move(
+                        args["operation_id"], "revoked", ("pending", "approved"), self.ledger.actor(subject))}
                 if name == "connect__operations":
                     return {"operations":self.ledger.list(subject)}
                 if name == "connect__write_catalog":
@@ -1031,7 +1119,7 @@ class Gateway:
             LOG.warning("denied tool=%s", name if route else "unlisted")
             return failure(self.refusal(name, route, scopes, subject))
         rule = route[2]
-        if rule.risk != "read" and rule.confirmation != "direct":
+        if rule.risk != "read" and self.planned(name):
             return failure("Use connect__plan and connect__apply for this write.")
         op = None
         if rule.risk != "read":
@@ -1296,4 +1384,5 @@ class Gateway:
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks,return_exceptions=True)
+        self.approvals.close()
         self.ledger.close()

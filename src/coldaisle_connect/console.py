@@ -117,7 +117,7 @@ def make_console(gateway, token):
         switch = form("/writes", f'<input type="hidden" name="off" value="{"" if off else "1"}">',
                       "Allow writes again" if off else "Disable all writes")
         return page("Operator console", f"<p>Writes are <b>{'disabled' if off else 'enabled'}</b>.</p>{switch}"
-                    f'<p><a href="/operations">Operations</a></p>'
+                    f'<p><a href="/approvals">Approvals</a> · <a href="/operations">Operations</a></p>'
                     f"<p>{len(down)} configured tools are unavailable.</p>{pretty(down[:20]) if down else ''}<table>{rows}</table>")
 
     async def tool(request, posted):
@@ -138,7 +138,7 @@ def make_console(gateway, token):
             return page(name, pretty(result.model_dump(mode="json", exclude_none=True)))
         # A person reviews every write before it is sent.
         plan_id = ""
-        if gateway.routes[name][2].confirmation == "plan":
+        if gateway.planned(name):
             plan = await gateway.call("connect__plan", {"tool": name, "arguments": args}, everyone, ACTOR)
             if not isinstance(plan, dict):
                 return page(name, pretty(plan.model_dump(mode="json", exclude_none=True)))
@@ -167,6 +167,29 @@ def make_console(gateway, token):
         return page("Operations", pretty(gateway.ledger.list(ACTOR)) +
                     "<p>An <b>unknown</b> result means: read the device before sending anything again.</p>")
 
+    async def approvals(request, _):
+        blocks = ""
+        for item in gateway.approvals.listing():
+            hidden = f'<input type="hidden" name="id" value="{e(item["id"])}">'
+            buttons = ""
+            if item["state"] == "pending":
+                buttons = (form("/decide", hidden + '<input type="hidden" name="approve" value="1">', "Approve and run") +
+                           form("/decide", hidden, "Reject"))
+            elif item["state"] == "approved":
+                buttons = form("/revoke", hidden, "Revoke")
+            blocks += (f"<h3>{e(item['tool'])} — {e(item['state'])}</h3>{pretty(item['plan'])}"
+                       f"<p><small>{e(item['id'])} · plan {e(item['digest'][:16])} {e(item['note'])}</small></p>{buttons}")
+        return page("Approvals", (blocks or "<p>Nothing has been requested.</p>") +
+                    "<h2>Audit</h2>" + pretty(gateway.approvals.audit(50)))
+
+    async def decide(request, posted):
+        result = gateway.decide(posted["id"], bool(posted.get("approve")), everyone, ACTOR)
+        return page("Decision", pretty(result) + '<p><a href="/approvals">Approvals</a></p>')
+
+    async def revoke(request, posted):
+        gateway.approvals.move(posted["id"], "revoked", ("pending", "approved"), ACTOR)
+        return RedirectResponse("/approvals", 303)
+
     async def writes(request, posted):
         gateway.set_writes_off(bool(posted.get("off")))
         return RedirectResponse("/", 303)
@@ -179,7 +202,8 @@ def make_console(gateway, token):
     return Starlette(lifespan=lifespan, routes=[
         Route("/", guard(home)), Route("/tool/{name}", guard(tool), methods=["GET", "POST"]),
         Route("/apply", guard(apply), methods=["POST"]), Route("/operations", guard(operations)),
-        Route("/writes", guard(writes), methods=["POST"])])
+        Route("/writes", guard(writes), methods=["POST"]), Route("/approvals", guard(approvals)),
+        Route("/decide", guard(decide), methods=["POST"]), Route("/revoke", guard(revoke), methods=["POST"])])
 
 
 def run(config_path, port):

@@ -1014,7 +1014,7 @@ class Gateway:
     def approval_status(self, request):
         answer = {"operation_id": request["id"], "approval": request["state"], "note": request["note"]}
         if request["state"] == "pending":
-            answer["next_step"] = ("Ask the operator to approve this operation in the console. It then runs by itself; "
+            answer["next_step"] = ("The operator has to approve this (they are asked directly, or use the console). It then runs by itself; "
                                    "do not send it again. Check it with connect__operation_status.")
         return answer
 

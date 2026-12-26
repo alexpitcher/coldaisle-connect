@@ -22,7 +22,7 @@ class Estate:
 
     def __init__(self):
         self.guests = {8001: {"vmid": 8001, "name": "tpl", "template": 1}}
-        self.writes, self.netbox, self.records, self.free = [], {}, [], 64
+        self.writes, self.netbox, self.records, self.free, self.tags = [], {}, [], 64, "connect-built"
 
     def handler(self, request):
         path, method = request.url.path, request.method
@@ -37,6 +37,16 @@ class Estate:
         def results(items):
             return httpx.Response(200, json={"count": len(items), "results": items, "next": None})
 
+        if method == "DELETE":
+            if "/qemu/" in path:
+                del self.guests[int(path.rsplit("/", 1)[1])]
+                return data(None)
+            self.netbox.pop("vm" if "virtual-machines" in path else "ip", None)
+            return httpx.Response(204)
+        if path == "/api/zones/records/update":
+            self.records[0]["disabled"] = body.get("disable") == "true"
+            return httpx.Response(200, json={"status": "ok"})
+
         if path == "/api2/json/cluster/resources":
             return data(list(self.guests.values()))
         if path == "/api2/json/nodes/n1/status":
@@ -45,10 +55,11 @@ class Estate:
             self.guests[int(body["newid"])] = {"vmid": int(body["newid"]), "name": body["name"]}
             return data(None)
         if path.endswith("/config"):
-            return data({"cicustom": "vendor=x", "virtio0": "fast:disk,size=32G"} if method == "GET" else None)
+            return data({"cicustom": "vendor=x", "virtio0": "fast:disk,size=32G", "tags": self.tags}
+                        if method == "GET" else None)
         if path.endswith("/status/current"):
             return data({"status": "stopped"})
-        if path.endswith("/status/start"):
+        if path.endswith(("/status/start", "/status/stop")):
             return data(None)
         if path == "/api2/json/cluster/backup":
             return data([{"id": "nightly", "pool": "built", "schedule": "02:30"}])
@@ -173,6 +184,23 @@ class VmsTests(unittest.IsolatedAsyncioTestCase):
         result = await self.finish()
         self.assertEqual((result["state"], result["login"]), ("succeeded", "ssh user@192.0.2.40"))
         self.assertEqual(self.estate.records, [])
+
+    async def test_retiring_removes_only_what_this_server_built(self):
+        with self.assertRaises(Refused):
+            await self.vms.run("retire", {"name": "web1"})
+        await self.finish()
+        self.estate.tags = "someone-elses"
+        result = await self.vms.run("retire", {"name": "web1"})
+        self.assertEqual(result["state"], "retire_failed")
+        self.assertIn(500, self.estate.guests)
+        self.assertIn("vm", self.estate.netbox)
+        self.estate.tags = "connect-built"
+        result = await self.vms.run("retire", {"name": "web1"})
+        self.assertEqual((result["state"], result["error"]), ("retired", None))
+        self.assertNotIn(500, self.estate.guests)
+        self.assertEqual(self.estate.netbox, {})
+        self.assertTrue(self.estate.records[0]["disabled"])
+        self.assertEqual((await self.finish())["state"], "succeeded")
 
     async def test_a_name_cannot_be_reused_for_a_different_request(self):
         await self.finish()

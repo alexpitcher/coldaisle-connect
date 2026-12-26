@@ -66,7 +66,7 @@ class Vms:
     def __init__(self, sites, netbox, dns, dns_token, state, ssh=None, clients=None, pause=5):
         self.sites, self.state, self.pause = sites, Path(state), pause
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.netbox = Api(netbox, "NetBox", ("GET", "POST", "PATCH"))
+        self.netbox = Api(netbox, "NetBox", ("GET", "POST", "PATCH", "DELETE"))
         zones = [s["zone"] for s in sites.values()]
         prefixes = [s["prefix"] for s in sites.values()]
         ranges = [s["range_start"] for s in sites.values() if s.get("range_start")]
@@ -91,6 +91,8 @@ class Vms:
                  name=LABEL, script={"type": "string", "minLength": 1, "maxLength": 20000},
                  timeout={"type": "integer", "minimum": 10, "maximum": 1800}),
             spec("run_status", "Exit code and output of the last script run in a built VM", ["name"], name=LABEL),
+            spec("retire", "Delete a VM this server built, with its disks, NetBox record and address; its DNS record is "
+                 "disabled. Existing backups are kept. Follow it with build_status", ["name"], "destructive", name=LABEL),
         ]
 
     def pve(self, site, token=None):
@@ -107,7 +109,7 @@ class Vms:
             verify.check_hostname = False
             verify.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
             self.clients[(site, token)] = client(cfg["api"], {"Authorization": "PVEAPIToken=" + value}, verify=verify)
-        return Api(self.clients[(site, token)], f"Proxmox {site}", ("GET", "POST", "PUT"))
+        return Api(self.clients[(site, token)], f"Proxmox {site}", ("GET", "POST", "PUT", "DELETE"))
 
     async def data(self, api, method, path, **options):
         return (await api.request(method, "/api2/json" + path, **options)).get("data")
@@ -174,6 +176,10 @@ class Vms:
         if not cfg:
             raise Refused("unknown site")
         job = self.load(name)
+        if job and job["state"] == "retired":
+            job = None
+        if job and job["state"].startswith("retire"):
+            raise Refused("that VM is being retired; call retire again if it failed")
         if job and job["request"] != request:
             raise Refused("a different build already uses that name; see build_status")
         if name in self.tasks and not self.tasks[name].done():
@@ -189,7 +195,8 @@ class Vms:
             if any(g.get("name") in (name, fqdn) for g in guests):
                 reasons.append("a guest of that name exists")
             low, high = cfg["vmids"]
-            used = {g["vmid"] for g in guests} | {j["vmid"] for j in self.jobs() if j["request"]["site"] == site}
+            used = {g["vmid"] for g in guests} | {j["vmid"] for j in self.jobs()
+                                                   if j["request"]["site"] == site and j["state"] != "retired"}
             vmid = next((i for i in range(low, high + 1) if i not in used), None)
             if vmid is None:
                 reasons.append("no VM number is free in the agent range")
@@ -213,7 +220,7 @@ class Vms:
         answer["site"] = job["request"]["site"]
         answer["finished_steps"] = job["done"]
         answer["next_step"] = next((s for s in STEPS if s not in job["done"]), None)
-        if job["state"] == "running" and job["name"] not in self.tasks:
+        if job["state"] in ("running", "retiring") and job["name"] not in self.tasks:
             answer["state"] = "interrupted"
         if job["state"] == "succeeded":
             named = self.sites.get(job["request"]["site"], {}).get("dns") is not False
@@ -336,6 +343,56 @@ class Vms:
         await self.netbox.request("PATCH", f"/api/virtualization/virtual-machines/{job['netbox_id']}/",
                                   json={"status": "active"})
 
+    async def retire(self, name):
+        job = self.load(name)
+        if not job:
+            raise Refused("this server did not build a VM of that name")
+        if job["state"] == "retired":
+            return self.report(job)
+        if name in self.tasks and not self.tasks[name].done():
+            raise Refused("that VM is still being worked on; see build_status")
+        if name in self.commands and not self.commands[name][0].done():
+            raise Refused("a script is still running there; see run_status")
+        job.update({"state": "retiring", "error": None})
+        self.save(job)
+        self.tasks[name] = asyncio.create_task(self.remove(job))
+        await asyncio.wait({self.tasks[name]}, timeout=self.grace)
+        return self.report(self.load(name))
+
+    async def remove(self, job):
+        """Every part is looked up first, so a failed retirement can simply be asked for again."""
+        try:
+            cfg = self.sites[job["request"]["site"]]
+            api = self.pve(job["request"]["site"])
+            guests = await self.data(api, "GET", "/cluster/resources", params={"type": "vm"})
+            there = next((g for g in guests if g["vmid"] == job["vmid"]), None)
+            if there:
+                base = f"/nodes/{cfg['node']}/qemu/{job['vmid']}"
+                current = await self.data(api, "GET", base + "/config")
+                tags = re.split(r"[;, ]+", current.get("tags", ""))
+                untouched = "clone" in job["done"] and "configure" not in job["done"]  # not tagged yet
+                if there.get("name") != job["name"] or current.get("template") or not ("connect-built" in tags or untouched):
+                    raise RuntimeError(f"VM {job['vmid']} is not the guest this server built; nothing was deleted")
+                if (await self.data(api, "GET", base + "/status/current"))["status"] != "stopped":
+                    await self.wait(api, await self.data(api, "POST", base + "/status/stop"))
+                await self.wait(api, await self.data(api, "DELETE", base, params={"purge": 1}))
+            if "dns" in job["done"] and cfg.get("dns") is not False:
+                await self.inventory.set_state({"name": job["fqdn"], "zone": cfg["zone"], "enabled": False, "apply": True})
+            found = await self.netbox.get("/api/virtualization/virtual-machines/", name=job["fqdn"])
+            for vm in found["results"]:
+                await self.netbox.request("DELETE", f"/api/virtualization/virtual-machines/{vm['id']}/")
+            if job.get("address"):
+                held = await self.netbox.get("/api/ipam/ip-addresses/", address=job["address"])
+                for entry in held["results"]:
+                    if (entry.get("dns_name") or "").lower() == job["fqdn"]:
+                        await self.netbox.request("DELETE", f"/api/ipam/ip-addresses/{entry['id']}/")
+            (self.state / f"{job['name']}.hosts").unlink(missing_ok=True)
+            self.commands.pop(job["name"], None)
+            job["state"] = "retired"
+        except Exception as error:
+            job.update({"state": "retire_failed", "error": scrub(f"{type(error).__name__}: {error}", 600)})
+        self.save(job)
+
     async def execute(self, args):
         name = args["name"]
         job = self.load(name)
@@ -375,6 +432,8 @@ class Vms:
                     raise Refused("no build of that name")
                 return self.report(job)
             return [self.report(job) for job in self.jobs()]
+        if name == "retire":
+            return await self.retire(args["name"])
         if name == "run":
             return await self.execute(args)
         if name == "run_status":

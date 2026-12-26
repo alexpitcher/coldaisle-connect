@@ -14,7 +14,10 @@ from pathlib import Path
 import httpx
 import websockets
 
-from .local import ACTOR, open_gateway, scopes
+from .config import load
+from .gateway import Gateway
+from .ledger import Ledger
+from .local import ACTOR, scopes
 
 LOG = logging.getLogger("coldaisle.approvals")
 API = "https://discord.com/api/v10"
@@ -153,8 +156,14 @@ class Bot:
                 beat.cancel()
 
 
+def decision_gateway(path):
+    """A gateway for deciding only. It reads and writes the approval store and nothing else: holding
+    either operation ledger for as long as the bot runs would stop the service or the local CLI."""
+    return Gateway(load(path), ledger=Ledger(":memory:"))
+
+
 async def serve(config, token, operator_id, state_path):
-    gateway = open_gateway(config)
+    gateway = decision_gateway(config)
     headers = {"Authorization": f"Bot {token}", "User-Agent": "DiscordBot (coldaisle-connect, 1)"}
     try:
         async with httpx.AsyncClient(base_url=API, headers=headers, timeout=15) as http:

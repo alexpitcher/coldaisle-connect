@@ -21,7 +21,7 @@ from .inventory import Inventory
 from ..refused import Refused
 
 LABEL = {"type": "string", "pattern": r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"}
-SIZES = {"small": (2, 4096, 32), "medium": (4, 8192, 64), "large": (8, 16384, 128)}
+SIZES = {"tiny": (1, 1024, 32), "small": (2, 4096, 32), "medium": (4, 8192, 64), "large": (8, 16384, 128)}
 BASE = "qemu-guest-agent curl htop ncdu net-tools"
 PROFILES = {
     "plain": f"apt-get install -y {BASE}",
@@ -83,7 +83,7 @@ class Vms:
             spec("build", "Build a VM you can log in to: address, NetBox, clone, packages, DNS and backup. "
                  "Returns at once; follow it with build_status. Repeating the same request resumes a failed build",
                  ["name", "site", "size", "profile", "purpose"], "write", name=LABEL, site=site,
-                 size={"enum": sorted(SIZES), "description": "small 2 CPU/4 GiB/32 GiB, medium 4/8/64, large 8/16/128"},
+                 size={"enum": sorted(SIZES), "description": "tiny 1 CPU/1 GiB/32 GiB, small 2/4/32, medium 4/8/64, large 8/16/128"},
                  profile={"enum": sorted(PROFILES)}, purpose={"type": "string", "minLength": 3, "maxLength": 200}),
             spec("build_status", "Progress and result of a build, or every build", name=LABEL),
             spec("run", "Run a shell script as root inside a VM this server built. The operator sees the whole script "
@@ -142,7 +142,7 @@ class Vms:
         guests = await self.data(api, "GET", "/cluster/resources", params={"type": "vm"})
         node = await self.data(api, "GET", f"/nodes/{cfg['node']}/status")
         memory = node["memory"]
-        free = int(memory.get("available", memory.get("free", 0)) / 2**20)
+        free = int(memory.get("available", memory["total"] - memory["used"]) / 2**20)  # PVE 8 has no "available"
         template = next((g for g in guests if g["vmid"] == cfg["template"] and g.get("template")), None)
         reasons = [] if template else [f"template {cfg['template']} is missing"]
         return reasons, guests, free

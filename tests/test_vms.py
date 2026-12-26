@@ -157,6 +157,17 @@ class VmsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await self.vms.run("run", {"name": "web1", "script": "id"})
 
+    async def test_free_memory_is_read_on_nodes_without_an_available_figure(self):
+        handler = self.estate.handler
+
+        def older(request):
+            if request.url.path == "/api2/json/nodes/n1/status":
+                return httpx.Response(200, json={"data": {"memory": {"total": 16 * 2**30, "used": 14 * 2**30, "free": 1}}})
+            return handler(request)
+
+        self.vms.clients[("one", "T")] = httpx.AsyncClient(transport=httpx.MockTransport(older), base_url="https://x.invalid")
+        self.assertEqual((await self.vms.run("sites", {}))[0]["sizes_that_fit"], ["tiny"])
+
     async def test_a_name_cannot_be_reused_for_a_different_request(self):
         await self.finish()
         with self.assertRaises(Refused):

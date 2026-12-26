@@ -54,12 +54,12 @@ class Ssh:
                 raise RuntimeError("could not create the guest key: " + scrub(out, 200))
         return self.key.with_suffix(".pub").read_text().strip()
 
-    async def guest(self, name, address, user, script):
+    async def guest(self, name, address, user, script, timeout=900):
         # A new guest has no known host key; it is recorded on first use, per build, and checked after.
         return await self.run(
             "ssh", "-i", str(self.key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
             "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={self.state / (name + '.hosts')}",
-            f"{user}@{address}", "sudo sh -s", stdin=script.encode())
+            f"{user}@{address}", "sudo sh -s", stdin=script.encode(), timeout=timeout)
 
 
 class Vms:
@@ -74,6 +74,7 @@ class Vms:
         self.ssh = ssh or Ssh(state)
         self.clients = clients or {}
         self.tasks, self.starting = {}, asyncio.Lock()
+        self.commands, self.grace = {}, 20
 
     def tools(self):
         site = {"enum": sorted(self.sites)} if self.sites else LABEL
@@ -85,6 +86,11 @@ class Vms:
                  size={"enum": sorted(SIZES), "description": "small 2 CPU/4 GiB/32 GiB, medium 4/8/64, large 8/16/128"},
                  profile={"enum": sorted(PROFILES)}, purpose={"type": "string", "minLength": 3, "maxLength": 200}),
             spec("build_status", "Progress and result of a build, or every build", name=LABEL),
+            spec("run", "Run a shell script as root inside a VM this server built. The operator sees the whole script "
+                 "before it runs. Waits briefly; follow a longer one with run_status", ["name", "script"], "destructive",
+                 name=LABEL, script={"type": "string", "minLength": 1, "maxLength": 20000},
+                 timeout={"type": "integer", "minimum": 10, "maximum": 1800}),
+            spec("run_status", "Exit code and output of the last script run in a built VM", ["name"], name=LABEL),
         ]
 
     def pve(self, site, token=None):
@@ -326,6 +332,33 @@ class Vms:
         await self.netbox.request("PATCH", f"/api/virtualization/virtual-machines/{job['netbox_id']}/",
                                   json={"status": "active"})
 
+    async def execute(self, args):
+        name = args["name"]
+        job = self.load(name)
+        if not job or job["state"] != "succeeded":
+            raise Refused("commands run only in a VM this server finished building")
+        if name in self.commands and not self.commands[name][0].done():
+            raise Refused("a script is still running there; see run_status")
+        api = self.pve(job["request"]["site"])
+        guests = await self.data(api, "GET", "/cluster/resources", params={"type": "vm"})
+        if not any(g["vmid"] == job["vmid"] and g.get("name") == name for g in guests):
+            raise Refused("that VM no longer exists as built")
+        task = asyncio.create_task(self.ssh.guest(name, job["address"], "user", args["script"] + "\n",
+                                                  timeout=args.get("timeout", 600)))
+        self.commands[name] = (task, args["script"])
+        await asyncio.wait({task}, timeout=self.grace)
+        return self.outcome(name)
+
+    def outcome(self, name):
+        if name not in self.commands:
+            raise Refused("no script has been run there since this server started")
+        task, script = self.commands[name]
+        answer = {"name": name, "script": script[:2000]}
+        if not task.done():
+            return {**answer, "state": "running"}
+        code, output = task.result()
+        return {**answer, "state": "succeeded" if code == 0 else "failed", "exit_code": code, "output": scrub(output)}
+
     async def run(self, name, args):
         if name == "sites":
             return await self.site_list()
@@ -338,6 +371,10 @@ class Vms:
                     raise Refused("no build of that name")
                 return self.report(job)
             return [self.report(job) for job in self.jobs()]
+        if name == "run":
+            return await self.execute(args)
+        if name == "run_status":
+            return self.outcome(args["name"])
         raise Refused("unknown tool")
 
 

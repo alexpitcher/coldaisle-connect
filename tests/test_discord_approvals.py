@@ -6,7 +6,8 @@ from pathlib import Path
 import httpx
 import websockets
 
-from coldaisle_connect.discord_approvals import Bot, message
+from coldaisle_connect.discord_approvals import Bot, decision_gateway, message
+from coldaisle_connect.local import open_gateway
 from test_approvals import Case
 
 OWNER = "1111"
@@ -84,6 +85,20 @@ class DiscordApprovalTests(Case):
         self.assertEqual((seen[0]["token"], seen[0]["intents"]), ("secret", 0))
         self.assertEqual(self.calls[-1][1], "/interactions/9/tok/callback")
         self.assertEqual(gateway.approvals.get(op)["state"], "approved")
+
+    async def test_a_running_bot_leaves_the_service_and_local_cli_usable(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = str(Path(folder.name) / "operations.db")
+        service, _ = self.build()
+        config = Path(folder.name) / "config.json"
+        config.write_text(service.config.model_dump_json())
+        op, _, _ = await self.propose(service)
+        bot_side = decision_gateway(str(config))
+        self.addAsyncCleanup(bot_side.shutdown)
+        local = open_gateway(str(config))
+        self.addAsyncCleanup(local.shutdown)
+        self.assertEqual(bot_side.approvals.get(op)["state"], "pending")
 
     def test_a_long_plan_is_attached_whole_not_silently_cut(self):
         item = {"id": "x", "tool": "apps__deploy", "state": "pending", "expires": 0, "note": "",

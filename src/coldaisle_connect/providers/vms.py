@@ -108,7 +108,10 @@ class Vms:
             verify = ssl.create_default_context(cafile=cfg["cert"])
             verify.check_hostname = False
             verify.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-            self.clients[(site, token)] = client(cfg["api"], {"Authorization": "PVEAPIToken=" + value}, verify=verify)
+            # A connection that has sat idle may already be closed at the far end, and a write sent down it is
+            # neither retried nor known to have arrived. So each call opens its own.
+            self.clients[(site, token)] = client(
+                cfg["api"], {"Authorization": "PVEAPIToken=" + value, "Connection": "close"}, verify=verify)
         return Api(self.clients[(site, token)], f"Proxmox {site}", ("GET", "POST", "PUT", "DELETE"))
 
     async def data(self, api, method, path, **options):

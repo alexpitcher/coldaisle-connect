@@ -168,6 +168,12 @@ class VmsTests(unittest.IsolatedAsyncioTestCase):
         self.vms.clients[("one", "T")] = httpx.AsyncClient(transport=httpx.MockTransport(older), base_url="https://x.invalid")
         self.assertEqual((await self.vms.run("sites", {}))[0]["sizes_that_fit"], ["tiny"])
 
+    async def test_a_site_without_managed_dns_gives_an_address_to_log_in_to(self):
+        self.vms.sites["one"] = {**SITE, "dns": False}
+        result = await self.finish()
+        self.assertEqual((result["state"], result["login"]), ("succeeded", "ssh user@192.0.2.40"))
+        self.assertEqual(self.estate.records, [])
+
     async def test_a_name_cannot_be_reused_for_a_different_request(self):
         await self.finish()
         with self.assertRaises(Refused):

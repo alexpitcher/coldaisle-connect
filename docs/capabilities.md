@@ -65,6 +65,16 @@ can be revoked before it runs, is consumed before dispatch and is never resent a
 and decisions are kept in an audit table beside the ledger; arguments are erased once a request is over.
 Forbidden writes are refused before they can be queued.
 
+### Approving from Discord
+
+`python -m coldaisle_connect.discord_approvals --config CONFIG --token-file FILE --operator-id ID` sends
+each pending request to that Discord user as a direct message with **Approve** and **Deny** buttons, and
+edits the message with the outcome. It connects outwards only; no port is opened. Only the given user ID
+can decide. The message carries the redacted arguments and starting state (attached as a file when long),
+so those leave your network for Discord. The token holder can read and edit the bot's messages: keep it
+private and use `deploy/coldaisle-connect-approvals.service` as the unit. The bot shares a token safely
+with another bot process as long as that one ignores button IDs starting `connect:`.
+
 ## Wireless network history
 
 `connect__wlan_history` answers who used a WLAN, from the UniFi system log, whose client events name the

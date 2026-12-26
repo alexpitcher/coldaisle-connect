@@ -1,0 +1,31 @@
+[Unit]
+Description=ColdAisle Connect approvals over Discord
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=connect
+Group=connect
+WorkingDirectory=/var/lib/coldaisle-connect
+StateDirectory=coldaisle-connect
+StateDirectoryMode=0700
+EnvironmentFile=/etc/coldaisle-connect/approvals.env
+LoadCredential=discord-token:/etc/coldaisle-connect/discord-token
+ExecStart=/opt/coldaisle-connect/.venv/bin/python -m coldaisle_connect.discord_approvals --config /etc/coldaisle-connect/config.json --token-file %d/discord-token --operator-id ${DISCORD_OPERATOR_ID}
+Restart=always
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/coldaisle-connect
+
+[Install]
+WantedBy=multi-user.target

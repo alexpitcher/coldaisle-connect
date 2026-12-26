@@ -82,3 +82,22 @@ WLAN. UniFi session records do not, so they are not used and a client's current 
 its past. Sessions count when they end, the log read is capped by the provider (`window_complete` says
 whether it was), live AP counters are cumulative since the radio started, and each controller is reported
 on its own.
+
+## VM builds
+
+`coldaisle_connect.providers.vms` offers `sites`, `build` and `build_status`. One request allocates an address,
+records the guest in NetBox, clones a cloud-init template, sets it up over SSH with a key only the provider
+holds, publishes DNS and reports which backup job covers it. Sites are entries in the JSON file named by
+`VMS_SITES`:
+
+```json
+{"example": {"api": "https://pve.example:8006", "token_env": "PVE_EXAMPLE_TOKEN", "cert": "/etc/x/pve.pem",
+             "node": "pve1", "template": 8001, "storage": "local-lvm", "bridge": "vmbr0", "vlan": 20,
+             "prefix": "192.0.2.0/24", "range_start": "192.0.2.30", "gateway": "192.0.2.1",
+             "nameserver": "192.0.2.53", "zone": "example.test", "netbox_cluster": "cluster-a",
+             "vmids": [500, 599], "max_vms": 5, "keep_free_mb": 4096, "pool": "agent-built",
+             "login_keys": ["ssh-ed25519 AAAA operator"]}}
+```
+
+Require approval for `vms__build` in the gateway policy. A build that fails keeps what it made; the same
+request resumes it. There is no operation that deletes or changes a guest.

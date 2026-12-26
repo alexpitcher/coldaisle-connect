@@ -100,4 +100,6 @@ holds, publishes DNS and reports which backup job covers it. Sites are entries i
 ```
 
 Require approval for `vms__build` in the gateway policy. A build that fails keeps what it made; the same
-request resumes it. There is no operation that deletes or changes a guest.
+request resumes it. `run` and `run_status` execute a script as root inside a guest this provider built, and nowhere else. Require
+approval for `vms__run` too: the approval message shows the whole script. There is no operation that deletes a
+guest.

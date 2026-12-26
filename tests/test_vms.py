@@ -86,7 +86,7 @@ class Ssh:
     async def public_key(self):
         return "ssh-ed25519 BBBB connect"
 
-    async def guest(self, name, address, user, script):
+    async def guest(self, name, address, user, script, timeout=900):
         self.scripts.append(script)
         return (1, "apt broke") if self.fail and "apt-get" in script else (0, "")
 
@@ -146,6 +146,16 @@ class VmsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.estate.writes, [])
         rows = await self.vms.run("sites", {})
         self.assertTrue(rows[0]["ready"])
+
+    async def test_scripts_run_only_in_a_vm_this_server_built(self):
+        with self.assertRaises(Refused):
+            await self.vms.run("run", {"name": "web1", "script": "id"})
+        await self.finish()
+        result = await self.vms.run("run", {"name": "web1", "script": "id"})
+        self.assertEqual((result["state"], result["exit_code"], self.ssh.scripts[-1]), ("succeeded", 0, "id\n"))
+        self.estate.guests[500]["name"] = "something-else"
+        with self.assertRaises(Refused):
+            await self.vms.run("run", {"name": "web1", "script": "id"})
 
     async def test_a_name_cannot_be_reused_for_a_different_request(self):
         await self.finish()

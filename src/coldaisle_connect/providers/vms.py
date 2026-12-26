@@ -152,7 +152,7 @@ class Vms:
         answer = []
         for name, cfg in sorted(self.sites.items()):
             row = {"site": name, "network": cfg["prefix"], "zone": cfg["zone"],
-                   "backup": f"pool {cfg['pool']}" if cfg.get("pool") else cfg.get("backup_note", "not backed up")}
+                   "backup": f"pool {cfg['pool']}" if cfg.get("pool") else cfg.get("backup_note", "checked when a VM is built")}
             try:
                 reasons, _, free = await self.readiness(name)
                 fits = [s for s, (_, mb, _) in SIZES.items() if free >= mb + cfg.get("keep_free_mb", 4096)]

@@ -142,7 +142,8 @@ class Vms:
         guests = await self.data(api, "GET", "/cluster/resources", params={"type": "vm"})
         node = await self.data(api, "GET", f"/nodes/{cfg['node']}/status")
         memory = node["memory"]
-        free = int(memory.get("available", memory["total"] - memory["used"]) / 2**20)  # PVE 8 has no "available"
+        spare = memory["available"] if "available" in memory else memory["total"] - memory["used"]  # PVE 8
+        free = int(spare / 2**20)
         template = next((g for g in guests if g["vmid"] == cfg["template"] and g.get("template")), None)
         reasons = [] if template else [f"template {cfg['template']} is missing"]
         return reasons, guests, free

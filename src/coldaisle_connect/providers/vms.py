@@ -94,9 +94,12 @@ class Vms:
             value = os.environ.get(token)
             if not value:
                 raise Refused(f"{site} has no API token configured")
-            verify = ssl.create_default_context(cafile=cfg["cert"]) if cfg.get("cert") else False
-            if cfg.get("cert"):
-                verify.check_hostname = cfg.get("check_hostname", True)
+            if not cfg.get("cert"):
+                raise Refused(f"{site} has no pinned certificate configured")
+            # Trust exactly the pinned certificate. Its names need not match the address used to reach it.
+            verify = ssl.create_default_context(cafile=cfg["cert"])
+            verify.check_hostname = False
+            verify.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
             self.clients[(site, token)] = client(cfg["api"], {"Authorization": "PVEAPIToken=" + value}, verify=verify)
         return Api(self.clients[(site, token)], f"Proxmox {site}", ("GET", "POST", "PUT"))
 

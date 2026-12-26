@@ -216,7 +216,8 @@ class Vms:
         if job["state"] == "running" and job["name"] not in self.tasks:
             answer["state"] = "interrupted"
         if job["state"] == "succeeded":
-            answer["login"] = f"ssh user@{job['fqdn']}"
+            named = self.sites.get(job["request"]["site"], {}).get("dns") is not False
+            answer["login"] = f"ssh user@{job['fqdn'] if named else job['address']}"
             answer["backup"] = job["backup"]
         return answer
 
@@ -311,6 +312,8 @@ class Vms:
             raise RuntimeError("setting up the guest failed: " + scrub(output[-600:], 600))
 
     async def step_dns(self, job, cfg):
+        if cfg.get("dns") is False:  # the site's zone is not on the managed DNS server
+            return
         done = await self.inventory.publish({"name": job["fqdn"], "zone": cfg["zone"], "address": job["address"],
                                              "apply": True})
         if not done.get("verified"):
